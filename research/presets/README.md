@@ -65,7 +65,7 @@ sem valor verificado para este preset ficam "manter" — não são chutadas.
 
 | CVar | Valor | Origem |
 | --- | --- | --- |
-| `RenderScale` | 0,75 | coluna Performance, `spgraphics.h:146` |
+| `RenderScale` | 0,85 | coluna Balanceado, `spgraphics.h:146` (0,75 é a coluna Performance) |
 | `graphicsShadowQuality` | 2 | coluna Balanceado, `spgraphics.h:147` |
 | `graphicsParticleDensity` | 2 | coluna Balanceado, `spgraphics.h:148` |
 | `graphicsSSAO` | 1 | coluna Balanceado, `spgraphics.h:149` |

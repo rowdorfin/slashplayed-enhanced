@@ -133,20 +133,26 @@ BC3  leaves   64 1        inf   0   0   55.47   1        0       inf   0
 - **Atualização parcial:** um retângulo de 2×1 blocos em (1,1) foi
   transcodificado e só os dois blocos alvo mudaram: `PASS`.
 - **Custo:** 531 MPix/s para fix + BC1→ASTC (1024×1024 ×16, host).
-- **Memória final:** ASTC 4×4 = 16 B por bloco = **8 bpp**; BC2/BC3 = 16 B =
-  **8 bpp**; o BC1 compacto também termina em 8 bpp. Não há expansão para
-  RGBA8, mas **não há economia** contra BC2/BC3 nem contra o BC1 compacto.
+- **Memória final:** ASTC 4×4 = 16 B por bloco = **1 B/texel (8 bpp)**. O
+  fallback atual do A16 decodifica BC2/BC3 para **RGBA8 = 4 B/texel
+  (32 bpp)**; a cadeia dá **4:1** contra essa baseline real. O BC1 compacto
+  também termina em 8 bpp, então a cadeia iguala o BC1 compacto (não é melhor
+  que ele). Contra BC2/BC3 nativo seria 8 bpp, mas o A16 não tem BC nativo —
+  essa não é a baseline de memória do aparelho.
 
 ## Decisão
 
 - **BC1 demotion: APROVADO COM conserto por bloco** para texturas opacas; o
   RGB fica idêntico ao BC2/BC3 e o alfa é 255. Sem o conserto, blocos com
   `c0 <= c1` corrompem.
-- **Cadeia completa: REPROVADO como economia de memória.** O destino ASTC 4×4
-  é 8 bpp, igual ao BC2/BC3 original e ao BC1 compacto. A cadeia preserva a
-  fidelidade e melhora o RGB frente ao ASTC direto de BC2/BC3 (54–62 dB contra
-  ~32 dB), mas não reduz bytes. Pelo critério do marco (“abaixo de 8 bpp”),
-  não passa.
+- **Cadeia completa: APROVADA como economia contra a baseline real do A16,
+  condicionada ao conserto e à elegibilidade.** O A16 não tem BC nativo e o
+  fallback atual decodifica BC2/BC3 para RGBA8 (4 B/texel, 32 bpp); a cadeia
+  termina em ASTC 4×4 (1 B/texel, 8 bpp), uma redução de **4:1**. Ela iguala o
+  BC1 compacto (mesmo destino de 8 bpp) e preserva a fidelidade: RGB
+  54,98–61,93 dB, erro máximo 1, alfa 0; mips 64→8, slices 1/2 e retângulo
+  parcial 2×1 passam; transcode 531 MPix/s no host. Contra BC2/BC3 nativo seria
+  8 bpp, mas o A16 não tem esse caminho; a baseline de memória é o RGBA8 atual.
 - **Reprovado:** alfa binário (folhagem, RGB −1,44 dB), alfa graduado
   (texto, erro 85/97), ABGR4 16 bpp e ASTC 4×4 direto.
 

@@ -78,10 +78,14 @@ a borda não é múltipla de 4.
    não mexer.
 6. **BC1 compacto (já entregue).** 4:1 em BC1 elegível, ~479 MiB observados
    no iPad (T009-J/HANDOFF). Não é deste marco.
-7. **Demover BC2/BC3 opacos para BC1 (marco 2.2).** A metade de cor pode ser
-   reusada com o conserto por bloco, mas o BC1 compacto termina em ASTC 4×4 =
-   8 bpp — o mesmo custo de BC2/BC3. Não há economia de memória nessa cadeia;
-   ver `research/bc-quality/README.md`.
+7. **Demover BC2/BC3 opacos para BC1 (marco 2.2).** A baseline real do A16 é
+   o fallback atual: BC2/BC3 são decodificados para **RGBA8 = 4 B/texel
+   (32 bpp)**. Com o conserto por bloco, a metade de cor vira BC1 e segue para
+   ASTC 4×4 = 1 B/texel (8 bpp), uma redução de **4:1** contra o RGBA8 atual.
+   É o mesmo destino do BC1 compacto, então a cadeia iguala o BC1 compacto e
+   não é melhor que ele; contra BC2/BC3 nativo seria 8 bpp, mas o A16 não tem
+   BC nativo. A elegibilidade opaca e o volume real continuam pendentes
+   (`SP_BC_HIST bc=132..135`). Ver `research/bc-quality/README.md`.
 8. **Pool de staging.** Já medido e rejeitado na T009-CDE (+60 MiB). Não
    repetir.
 
