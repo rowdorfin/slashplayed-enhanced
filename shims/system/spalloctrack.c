@@ -31,6 +31,7 @@ struct sp_alloc_block sp_alloc_find(const struct sp_alloc_tracker *t, uintptr_t 
 }
 
 struct sp_alloc_block sp_alloc_realloc_begin(struct sp_alloc_tracker *t, uintptr_t address) {
+    t->reallocs++;
     if (address) {
         unsigned i = slot(t, address);
         if (i < SP_ALLOC_BLOCKS && t->blocks[i].kind == SP_HEAP) {
@@ -87,7 +88,13 @@ void sp_alloc_add(struct sp_alloc_tracker *t, uintptr_t address, uint64_t size, 
                   enum sp_alloc_kind kind, const uintptr_t pc[SP_ALLOC_FRAMES], uint64_t thread,
                   uint64_t now, uint64_t old_size, bool reallocating) {
     struct sp_alloc_block old = sp_alloc_find(t, address);
-    if (old.generation) sp_alloc_remove(t, old, now, !old.resizing);
+    if (old.generation) {
+        // A live record at this address means its free was not seen (pointer
+        // reuse) or a realloc's record outlived it (replaced).
+        if (reallocating) t->replaced++;
+        else t->reused++;
+        sp_alloc_remove(t, old, now, !old.resizing);
+    }
     unsigned i = slot(t, address);
     unsigned s = sp_alloc_stack_hash(pc, SP_ALLOC_FRAMES) & (SP_ALLOC_SITES - 1);
     for (unsigned n = 0; n < SP_ALLOC_SITES; n++, s = (s + 1) & (SP_ALLOC_SITES - 1)) {
@@ -96,6 +103,7 @@ void sp_alloc_add(struct sp_alloc_tracker *t, uintptr_t address, uint64_t size, 
         if (!site->allocs) {
             memcpy(site->pc, pc, sizeof site->pc);
             site->first_thread = thread;
+            t->sites_used++;
         }
         site->last_thread = thread;
         site->total += size;
@@ -141,6 +149,22 @@ void sp_alloc_unmap(struct sp_alloc_tracker *t, uintptr_t address, uint64_t size
         if (b.address < address || b.size > size - (b.address - address)) t->dropped++;
         sp_alloc_remove(t, b, now, false);
     }
+}
+
+bool sp_alloc_free_block(struct sp_alloc_tracker *t, uintptr_t address, uint64_t now) {
+    t->free_calls++;
+    struct sp_alloc_block b = sp_alloc_find(t, address);
+    if (b.kind != SP_HEAP) {
+        t->free_ignored++;
+        return false;
+    }
+    sp_alloc_remove(t, b, now, false);
+    t->free_matched++;
+    return true;
+}
+
+void sp_alloc_skip_free(struct sp_alloc_tracker *t) {
+    atomic_fetch_add_explicit(&t->free_skipped, 1, memory_order_relaxed);
 }
 
 bool sp_alloc_rate(uint64_t previous, uint64_t live, uint64_t elapsed_ns, uint64_t bytes_per_second) {

@@ -1,6 +1,7 @@
 #ifndef SP_ALLOC_TRACK_H
 #define SP_ALLOC_TRACK_H
 
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -27,7 +28,13 @@ struct sp_alloc_tracker {
     struct sp_alloc_block blocks[SP_ALLOC_BLOCKS];
     struct sp_alloc_site sites[SP_ALLOC_SITES];
     uint64_t live, vm_live, dropped, phantom, generation;
-    unsigned used, vm_blocks;
+    // Coverage counters, updated only on paths that are already tracked.
+    // `free_skipped` is atomic because the wrapper filters misaligned frees
+    // before taking the lock; every other counter sits under that lock.
+    uint64_t free_calls, free_matched, free_ignored;
+    uint64_t reallocs, reused, replaced;
+    _Atomic uint64_t free_skipped;
+    unsigned used, vm_blocks, sites_used;
 };
 
 uint64_t sp_alloc_stack_hash(const uintptr_t *pc, unsigned frames);
@@ -51,6 +58,12 @@ struct sp_mem_vm_sample {
 enum { SP_MEM_VM_LINE = 384 };
 size_t sp_mem_vm_format(char line[SP_MEM_VM_LINE], const struct sp_mem_vm_sample *);
 struct sp_alloc_block sp_alloc_find(const struct sp_alloc_tracker *, uintptr_t);
+// Remove a heap record for a free the wrapper let through. Counts the call
+// and, when no heap record matches, an ignored free (below the floor,
+// untracked, or still resizing). Returns whether a record was removed.
+bool sp_alloc_free_block(struct sp_alloc_tracker *, uintptr_t address, uint64_t now);
+// A free the wrapper skipped before locking: its pointer is not page-aligned.
+void sp_alloc_skip_free(struct sp_alloc_tracker *);
 struct sp_alloc_block sp_alloc_realloc_begin(struct sp_alloc_tracker *, uintptr_t);
 void sp_alloc_realloc_end(struct sp_alloc_tracker *, struct sp_alloc_block, bool success, uint64_t now);
 void sp_alloc_add(struct sp_alloc_tracker *, uintptr_t, uint64_t size, uint64_t usable,

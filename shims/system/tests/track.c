@@ -129,6 +129,34 @@ static void site_capacity_cases(void) {
     memset(&tracker, 0, sizeof tracker);
 }
 
+static void coverage_counters(void) {
+    struct sp_alloc_tracker t = {0};
+    uintptr_t pc[SP_ALLOC_FRAMES] = {7, 8};
+    sp_alloc_add(&t, 0x1000, 262144, 262144, SP_HEAP, pc, 1, 1, 0, false);
+    assert(sp_alloc_free_block(&t, 0x1000, 2));
+    assert(t.free_calls == 1 && t.free_matched == 1 && !t.free_ignored);
+    // No record: below the floor, untracked, or still resizing.
+    assert(!sp_alloc_free_block(&t, 0x2000, 3));
+    assert(t.free_calls == 2 && t.free_ignored == 1);
+    // Misaligned frees never reach the lock.
+    sp_alloc_skip_free(&t);
+    sp_alloc_skip_free(&t);
+    assert(atomic_load(&t.free_skipped) == 2);
+    // A record still live at a new allocation's address is a skipped free.
+    sp_alloc_add(&t, 0x3000, 262144, 262144, SP_HEAP, pc, 1, 4, 0, false);
+    sp_alloc_add(&t, 0x3000, 524288, 524288, SP_HEAP, pc, 1, 5, 0, false);
+    assert(t.reused == 1 && t.live == 524288);
+    // A realloc that adds over a live record replaces it.
+    uintptr_t other[SP_ALLOC_FRAMES] = {9};
+    sp_alloc_add(&t, 0x4000, 262144, 262144, SP_HEAP, other, 1, 6, 0, false);
+    sp_alloc_add(&t, 0x4000, 524288, 524288, SP_HEAP, other, 1, 7, 262144, true);
+    assert(t.replaced == 1);
+    struct sp_alloc_block b = sp_alloc_realloc_begin(&t, 0x4000);
+    assert(b.generation && t.reallocs == 1);
+    sp_alloc_realloc_end(&t, b, false, 8);
+    assert(t.sites_used == 2 && t.used == 2 && t.live == 1048576);
+}
+
 static void cases(void) {
     uintptr_t pc[SP_ALLOC_FRAMES] = {1, 4};
     sp_alloc_add(&tracker, 4096, 262144, 262160, SP_HEAP, pc, 3, 1, 0, false);
@@ -240,6 +268,7 @@ static void *dump(void *unused) {
 int main(void) {
     site5_cases();
     site_capacity_cases();
+    coverage_counters();
     cases();
     stack_cases();
     vmstat_cases();

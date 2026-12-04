@@ -230,19 +230,26 @@ static void sp_alloc_free(void *p) {
     int saved = errno;
     uint64_t now = mach_absolute_time();
     os_unfair_lock_lock(&sp_alloc_lock);
-    struct sp_alloc_block b = sp_alloc_find(sp_alloc_tracker, (uintptr_t)p);
-    if (b.kind == SP_HEAP) sp_alloc_remove(sp_alloc_tracker, b, now, false);
+    sp_alloc_free_block(sp_alloc_tracker, (uintptr_t)p, now);
     os_unfair_lock_unlock(&sp_alloc_lock);
     errno = saved;
 }
 
 SP_EXPORT(void, free, (void *p)) {
-    if (sp_alloc_on() && p && !((uintptr_t)p & sp_alloc_page_mask)) sp_alloc_free(p);
+    if (sp_alloc_on() && p) {
+        // The wrapper never records a pointer it cannot match at free time,
+        // so a misaligned free is counted and skipped before taking the lock.
+        if ((uintptr_t)p & sp_alloc_page_mask) sp_alloc_skip_free(sp_alloc_tracker);
+        else sp_alloc_free(p);
+    }
     sp_lib_free(p);
 }
 
 SP_EXPORT(void, malloc_zone_free, (malloc_zone_t *z, void *p)) {
-    if (sp_alloc_on() && p && !((uintptr_t)p & sp_alloc_page_mask)) sp_alloc_free(p);
+    if (sp_alloc_on() && p) {
+        if ((uintptr_t)p & sp_alloc_page_mask) sp_alloc_skip_free(sp_alloc_tracker);
+        else sp_alloc_free(p);
+    }
     sp_lib_malloc_zone_free(z, p);
 }
 
@@ -462,12 +469,20 @@ static void sp_alloc_dump(const char *reason, bool warning) {
     for (unsigned i = 0; i < SP_ALLOC_SITES; i++) sp_alloc_tracker->sites[i].previous = sp_alloc_snapshot[i].live;
     uint64_t live = sp_alloc_tracker->live, vm = sp_alloc_tracker->vm_live;
     uint64_t dropped = sp_alloc_tracker->dropped, phantom = sp_alloc_tracker->phantom;
+    uint64_t free_calls = sp_alloc_tracker->free_calls;
+    uint64_t free_matched = sp_alloc_tracker->free_matched;
+    uint64_t free_ignored = sp_alloc_tracker->free_ignored;
+    uint64_t free_skipped = atomic_load_explicit(&sp_alloc_tracker->free_skipped, memory_order_relaxed);
+    uint64_t reallocs = sp_alloc_tracker->reallocs;
+    uint64_t reused = sp_alloc_tracker->reused, replaced = sp_alloc_tracker->replaced;
+    unsigned blocks_used = sp_alloc_tracker->used, sites_used = sp_alloc_tracker->sites_used;
     uint64_t large = sp_alloc_large, zone = sp_alloc_zone;
     bool sampled = sp_alloc_coverage;
     os_unfair_lock_unlock(&sp_alloc_lock);
     unsigned top[16], growth[8];
     sp_alloc_rank(sp_alloc_snapshot, SP_ALLOC_SITES, top, growth);
-    char line[320];
+    char line[768];
+    _Static_assert(sizeof line >= 640, "SP_ALLOC_COVER line capacity");
     char *out = sp_alloc_literal(sp_alloc_literal(line, "SP_ALLOC_COVER reason="), reason);
     out = sp_alloc_field(out, " tracked=", live);
     out = sp_alloc_field(out, " trackedHeap=", live - vm);
@@ -477,6 +492,17 @@ static void sp_alloc_dump(const char *reason, bool warning) {
     out = sp_alloc_field(out, " sampled=", sampled);
     out = sp_alloc_field(out, " dropped=", dropped);
     out = sp_alloc_field(out, " phantom=", phantom);
+    out = sp_alloc_field(out, " freeCalls=", free_calls);
+    out = sp_alloc_field(out, " freeMatched=", free_matched);
+    out = sp_alloc_field(out, " freeIgnored=", free_ignored);
+    out = sp_alloc_field(out, " freeSkipped=", free_skipped);
+    out = sp_alloc_field(out, " reallocs=", reallocs);
+    out = sp_alloc_field(out, " reused=", reused);
+    out = sp_alloc_field(out, " replaced=", replaced);
+    out = sp_alloc_field(out, " blocksUsed=", blocks_used);
+    out = sp_alloc_field(out, " blocksLimit=", SP_ALLOC_BLOCKS);
+    out = sp_alloc_field(out, " sitesUsed=", sites_used);
+    out = sp_alloc_field(out, " sitesLimit=", SP_ALLOC_SITES);
     *out++ = '\n';
     sp_lib_write(STDERR_FILENO, line, out - line);
     struct sp_alloc_thread_sample names[2 * (16 + 8)] = {0};

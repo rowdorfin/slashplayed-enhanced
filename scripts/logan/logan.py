@@ -808,6 +808,17 @@ def summarize_coverage(records: Sequence[LogRecord]) -> Dict[str, object]:
             "zone_in_use": _int(row.kv, "zoneInUse"),
             "dropped": _int(row.kv, "dropped"),
             "phantom": _int(row.kv, "phantom"),
+            "free_calls": _int(row.kv, "freeCalls"),
+            "free_matched": _int(row.kv, "freeMatched"),
+            "free_ignored": _int(row.kv, "freeIgnored"),
+            "free_skipped": _int(row.kv, "freeSkipped"),
+            "reallocs": _int(row.kv, "reallocs"),
+            "reused": _int(row.kv, "reused"),
+            "replaced": _int(row.kv, "replaced"),
+            "blocks_used": _int(row.kv, "blocksUsed"),
+            "blocks_limit": _int(row.kv, "blocksLimit"),
+            "sites_used": _int(row.kv, "sitesUsed"),
+            "sites_limit": _int(row.kv, "sitesLimit"),
         }
         for row in rows
     ]
@@ -865,6 +876,11 @@ def summarize_coverage(records: Sequence[LogRecord]) -> Dict[str, object]:
         "references": references,
         "max_dropped": max((row["dropped"] or 0 for row in series), default=None),
         "max_phantom": max((row["phantom"] or 0 for row in series), default=None),
+        "max_free_ignored": max((row["free_ignored"] or 0 for row in series), default=None),
+        "max_free_skipped": max((row["free_skipped"] or 0 for row in series), default=None),
+        "max_reused": max((row["reused"] or 0 for row in series), default=None),
+        "max_replaced": max((row["replaced"] or 0 for row in series), default=None),
+        "max_reallocs": max((row["reallocs"] or 0 for row in series), default=None),
         "series": series,
     }
 
@@ -1192,6 +1208,24 @@ def render_text(summary: Dict[str, object], max_points: int) -> str:
             zone_age=zone_age,
         )
     )
+    has_counters = last_coverage.get("free_calls") is not None
+    if has_counters:
+        lines.append(
+            "coverage counters: freeCalls={fc} freeMatched={fm} freeIgnored={fi} freeSkipped={fs} "
+            "reallocs={ra} reused={ru} replaced={rp} blocks={bu}/{bl} sites={su}/{sl}".format(
+                fc=last_coverage.get("free_calls"),
+                fm=last_coverage.get("free_matched"),
+                fi=last_coverage.get("free_ignored"),
+                fs=last_coverage.get("free_skipped"),
+                ra=last_coverage.get("reallocs"),
+                ru=last_coverage.get("reused"),
+                rp=last_coverage.get("replaced"),
+                bu=last_coverage.get("blocks_used"),
+                bl=last_coverage.get("blocks_limit"),
+                su=last_coverage.get("sites_used"),
+                sl=last_coverage.get("sites_limit"),
+            )
+        )
     stats = summary["stats"]
     if stats["samples"]:
         last_stats = stats["last"]
