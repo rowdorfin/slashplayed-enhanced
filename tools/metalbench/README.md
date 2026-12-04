@@ -1,5 +1,12 @@
 # Metal benchmark smoke test
 
+| Environment | Coverage | Requirements |
+| --- | --- | --- |
+| Linux or Windows host: `python tools/hostbench/hostbench.py` | Synthetic reference BC1/BC2/BC3 decoding, CPU copy simulation, and JSON throughput and byte counts. The existing research ASTC chain runs when a compatible C compiler is available; otherwise JSON reports it unavailable. | Python standard library; C compiler for ASTC only. No GPU upload. |
+| Apple: `tools/metalbench/main.swift` | Metal upload/readback, resource lifecycle, and native BC1 sampling where supported. | Apple SDK, Swift, and a Metal device. |
+
+These are separate measurements. Host timings do not measure Metal or device performance.
+
 On macOS with Xcode, compile with `xcrun swiftc tools/metalbench/main.swift -o /tmp/metalbench`
 and run `/tmp/metalbench`. It uploads synthetic RGBA data through a staging buffer,
 then compares the texture readback byte for byte. Four resource cycles each hold

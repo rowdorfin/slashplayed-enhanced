@@ -22,3 +22,29 @@ default; pass `--execute` to run it. Optional `--udid`, `--apple-id`, and
 by the Companion, not Device Lab. Installation is not validated physically.
 This checkout's Companion has no `logs` command.
 USB, JIT, and remote control remain unvalidated on physical hardware.
+
+## Offline import and comparison (class C)
+
+`ingest DIR --root ROOT` copies a directory with `manifest.json` containing
+`device`, `commit`, and `session` into a new `ROOT/sessions/device/commit/session`.
+It classifies `.ips` by whether the relative path contains `jetsam`, `.log` and
+`.txt` as logs, and `metrics.json` as metrics. Unknown files are skipped, source
+is preserved, symbolic links are rejected, and an existing session is never
+overwritten. Classification is by filename, not content. Inspect unfamiliar
+reports manually. Manifest `config` can be a label or an object of presets and
+CVars; this tool does not apply settings.
+
+`compare-configs SESSION_A SESSION_B` reports both configs and changed scalar
+metrics, with numeric deltas and explicit missing values. It runs the local
+`scripts/logan/logan.py --json` on the first sorted log when available, or reads
+`metrics.json` (also `metrics/metrics.json`). Lists are omitted; inspect logs
+when multiple files exist. Results do not establish causality between configs.
+
+`diagnostic REPORT.ips` accepts one JSON object or Apple's header plus body
+objects. It extracts known exception and termination fields, `memoryLimit`
+without assuming its units, and Jetsam process `rpages` only when `pageSize`
+is present. The maximum reported process footprint is a snapshot, not a peak
+over time. Unknown fields and missing values are explicitly marked `campo
+desconhecido`; schemas and units require validation against actual reports.
+The fixtures in `fixtures/` are synthetic and are not device captures.
+USB, JIT, installation, and real collection remain **NÃO validados fisicamente**.

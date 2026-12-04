@@ -1,0 +1,1 @@
+{"synthetic": true, "pageSize": 16384, "largestProcess": "SyntheticApp", "processes": [{"name": "SyntheticApp", "rpages": 100}, {"name": "OtherSyntheticApp", "rpages": 20}]}
