@@ -33,9 +33,13 @@ static void remove_block(uintptr_t address) {
 }
 
 // The wrapper skips free() for pointers that are not page-aligned. The same
-// decision is modelled here for a 16 KiB page.
+// decision is modelled here for a 16 KiB page, counting what it decides.
 static bool wrapper_frees(uintptr_t address) {
-    return !(address & PAGE_MASK);
+    if (address & PAGE_MASK) {
+        sp_alloc_skip_free(&tracker);
+        return false;
+    }
+    return sp_alloc_free_block(&tracker, address, 1);
 }
 
 static void report(const char *name, int64_t tracked, int64_t truth) {
@@ -52,8 +56,10 @@ static void skipped_free(void) {
     for (unsigned i = 0; i < 3; i++) add(misaligned[i], size, size);
     assert(tracker.live == 4 * size);
 
-    remove_block(aligned);
-    assert(!wrapper_frees(misaligned[0]) && !wrapper_frees(misaligned[1]) && !wrapper_frees(misaligned[2]));
+    wrapper_frees(aligned);
+    for (unsigned i = 0; i < 3; i++) assert(!wrapper_frees(misaligned[i]));
+    assert(tracker.free_calls == 1 && tracker.free_matched == 1);
+    assert(tracker.free_ignored == 0 && atomic_load(&tracker.free_skipped) == 3);
     // A skipped free leaves the record; the truth ledger already dropped all four.
     report("a) skipped free", (int64_t)tracker.live, 0);
     assert(tracker.live == 3 * size);
@@ -87,6 +93,7 @@ static void pointer_reuse(void) {
     // A tracked allocation at the same address makes sp_alloc_add remove the
     // stale record first, so the reuse is counted once.
     add(address, MIB, MIB);
+    assert(tracker.reused == 1);
     report("c) reuse, tracked", (int64_t)tracker.live, MIB);
     assert(tracker.live == MIB);
 }
@@ -96,6 +103,8 @@ static void missed_interception(void) {
     uintptr_t untracked = 0x400000000u;
     // A malloc/free pair that the wrapper never records leaves no state.
     assert(tracker.live == 0);
+    assert(!wrapper_frees(untracked));
+    assert(tracker.free_calls == 1 && tracker.free_ignored == 1);
     report("d) untracked free", (int64_t)tracker.live, 0);
 
     // realloc(untracked, 2 MiB): old.kind is 0, but the new block is tracked.
@@ -106,6 +115,7 @@ static void missed_interception(void) {
     // realloc(tracked, 128 KiB): the old record is removed, the new one is
     // below the 256 KiB floor and is not added.
     struct sp_alloc_block old = sp_alloc_realloc_begin(&tracker, untracked + 0x1000);
+    assert(tracker.reallocs == 1);
     sp_alloc_realloc_end(&tracker, old, true, 2);
     report("d) shrink below floor", (int64_t)tracker.live, 0);
     assert(tracker.live == 0);
@@ -123,6 +133,12 @@ int main(void) {
     requested_vs_usable();
     pointer_reuse();
     missed_interception();
+    printf("last-scenario counters: freeCalls=%" PRIu64 " freeMatched=%" PRIu64 " freeIgnored=%" PRIu64
+           " freeSkipped=%" PRIu64 " reallocs=%" PRIu64 " reused=%" PRIu64 " replaced=%" PRIu64
+           " blocks=%u/%u sites=%u/%u\n",
+           tracker.free_calls, tracker.free_matched, tracker.free_ignored,
+           atomic_load(&tracker.free_skipped), tracker.reallocs, tracker.reused,
+           tracker.replaced, tracker.used, SP_ALLOC_BLOCKS, tracker.sites_used, SP_ALLOC_SITES);
     puts("allocation coverage model passed");
     return 0;
 }

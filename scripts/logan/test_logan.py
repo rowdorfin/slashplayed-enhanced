@@ -34,7 +34,7 @@ FIXTURE = """\
 09:00:05 SP_BC_FALLBACK summary textures=2 textureLive=2 textureLiveBytes=1048576 formats=130=2, compressed=1048576 decoded=4194304 stagingPeakBytes=8388608 pendingUploads=0 pendingBytes=0 inFlightUploads=0 inFlightBytes=0 dropped=0
 09:00:05 SP_BC_STAGING pending=8388608 inFlight=0 pendingPeak=16777216 atPeakPending=16777216 atPeakInFlight=4194304
 09:00:05 SP_BC_BATCH maxBytes=8388608 uploadsAtMaxBytes=2 maxUploads=2 meanUploadBytes=1024 allocationsBelow64KiB=3 paddingBytes=512
-09:00:05 SP_ALLOC_COVER reason=periodic tracked=104857600 trackedHeap=100663296 trackedVM=4194304 mallocLarge=125829120 zoneInUse=134217728 sampled=0 dropped=0 phantom=0
+09:00:05 SP_ALLOC_COVER reason=periodic tracked=104857600 trackedHeap=100663296 trackedVM=4194304 mallocLarge=125829120 zoneInUse=134217728 sampled=0 dropped=0 phantom=0 freeCalls=100 freeMatched=40 freeIgnored=60 freeSkipped=7 reallocs=4 reused=2 replaced=1 blocksUsed=1234 blocksLimit=65536 sitesUsed=99 sitesLimit=8192
 09:00:06 [sp:AppKit] stats: 30.0 fps, worst 54 ms, 3 over 50 ms | gpu 90% (29.9 ms/frame, 14688 buffers) | cpu 62% (56 threads: ? 19%) | footprint 100 MB (peak 120), 900 MB left | thermal nominal | vmResident=1 vmInternal=2 vmCompressed=3 | p50Ms=34 p95Ms=37 p99Ms=42 over33Ms=568
 09:00:07 SP_MEM phys_footprint=629145600 resident_size=200000000 internal=100000000 compressed=400000000 deviceCurrentAllocatedSize=300000000 metalTracked=200000000
 09:00:08 SP_MALLOC inUse=314572800 allocated=335544320 blocks=1200
@@ -50,9 +50,9 @@ FIXTURE = """\
 09:00:11 [sp:AppKit] SP_MEM_PRESSURE source=UIKit level=warn warnings=1 phys_footprint=419430400
 09:00:11 SP_ALLOC_TOP reason=warning rank=live site=ccc stack=guest+0x1000,guest+0x3000 live=16777216 blocks=1 peak=16777216 peakBlocks=1 total=16777216 allocs=2 frees=0 reallocBytes=0 reallocs=0 meanLifetimeUs=0 firstTid=42 firstName="-" lastTid=42 lastName="ThreadPool Low 0" delta=12582912
 09:00:11 SP_ALLOC_TOP reason=warning rank=live site=ddd stack=guest+0x1000,guest+0x4000 live=0 blocks=0 peak=4194304 peakBlocks=1 total=4194304 allocs=1 frees=1 reallocBytes=0 reallocs=0 meanLifetimeUs=100 firstTid=42 firstName="-" lastTid=42 lastName="Disk Queue 0" delta=-4194304
-09:00:11 SP_ALLOC_COVER reason=warning tracked=209715200 trackedHeap=209715200 trackedVM=0 mallocLarge=201326592 zoneInUse=268435456 sampled=1 dropped=2 phantom=1
+09:00:11 SP_ALLOC_COVER reason=warning tracked=209715200 trackedHeap=209715200 trackedVM=0 mallocLarge=201326592 zoneInUse=268435456 sampled=1 dropped=2 phantom=1 freeCalls=200 freeMatched=80 freeIgnored=120 freeSkipped=9 reallocs=6 reused=3 replaced=2 blocksUsed=2345 blocksLimit=65536 sitesUsed=150 sitesLimit=8192
 09:00:12 SP_MEM phys_footprint=838860800 resident_size=250000000 internal=100000000 compressed=500000000 deviceCurrentAllocatedSize=400000000 metalTracked=300000000
-09:00:12 SP_ALLOC_COVER reason=warning tracked=209715200 trackedHeap=209715200 trackedVM=0 mallocLarge=201326592 zoneInUse=268435456 sampled=1 dropped=2 phantom=1
+09:00:12 SP_ALLOC_COVER reason=warning tracked=209715200 trackedHeap=209715200 trackedVM=0 mallocLarge=201326592 zoneInUse=268435456 sampled=1 dropped=2 phantom=1 freeCalls=200 freeMatched=80 freeIgnored=120 freeSkipped=9 reallocs=6 reused=3 replaced=2 blocksUsed=2345 blocksLimit=65536 sitesUsed=150 sitesLimit=8192
 """
 
 
@@ -215,6 +215,17 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(coverage["references"]["zone_in_use"]["sample_age_s"], 2.0)
         self.assertEqual(coverage["max_dropped"], 2)
         self.assertEqual(coverage["max_phantom"], 1)
+        self.assertEqual(coverage["max_free_ignored"], 120)
+        self.assertEqual(coverage["max_free_skipped"], 9)
+        self.assertEqual(coverage["max_reused"], 3)
+        self.assertEqual(coverage["max_replaced"], 2)
+        self.assertEqual(coverage["max_reallocs"], 6)
+        self.assertEqual(coverage["last"]["free_calls"], 200)
+        self.assertEqual(coverage["last"]["free_matched"], 80)
+        self.assertEqual(coverage["last"]["blocks_used"], 2345)
+        self.assertEqual(coverage["last"]["blocks_limit"], 65536)
+        self.assertEqual(coverage["last"]["sites_used"], 150)
+        self.assertEqual(coverage["last"]["sites_limit"], 8192)
 
     def test_warning_and_alloc_big_are_parsed(self) -> None:
         warnings = [record for record in self.records if "MEMORY WARNING" in record.raw]
@@ -246,6 +257,11 @@ class CliTests(unittest.TestCase):
         self.assertIn("callsites:", result.stdout)
         self.assertIn("fps: samples=1", result.stdout)
         self.assertIn("malloc series", result.stdout)
+        self.assertIn(
+            "coverage counters: freeCalls=200 freeMatched=80 freeIgnored=120 freeSkipped=9 "
+            "reallocs=6 reused=3 replaced=2 blocks=2345/65536 sites=150/8192",
+            result.stdout,
+        )
 
     def test_json_output(self) -> None:
         result = self.run_cli(self.path, "--json")
