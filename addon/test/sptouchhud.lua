@@ -148,6 +148,11 @@ function InCombatLockdown() return combat end
 function UnitExists(unit) return unit == "target" and target end
 UIParent = CreateFrame("Frame")
 SlashCmdList = {}
+local boundKeys = {}
+function SetOverrideBinding(owner, priority, key, action)
+    assert(owner and priority and not combat)
+    boundKeys[key] = action
+end
 for _, bar in ipairs({"MainActionBar", "ActionButton1", "MultiBarBottomLeft", "MultiBarBottomRight",
                       "MultiBarRight", "MultiBarLeft", "MultiBar5", "MultiBar6", "MultiBar7",
                       "MultiBar5Button1", "MultiBarBottomLeftButton1"}) do
@@ -189,7 +194,9 @@ SPTouchHUDCharDB = {version = 4, scale = 1.1, opacity = 0.84, arcX = 0, position
 assert(loadfile(assert(arg[1])))("SPTouchHUD")
 fire("ADDON_LOADED", "SPTouchHUD")
 local hud = assert(SPTouchHUDFrame)
-local saved = SPTouchHUDCharDB
+assert(boundKeys.F12 == "JUMP" and next(boundKeys, "F12") == nil)
+local saved = SPTouchHUDProfiles.phone
+assert(SPTouchHUDCharDB.version == 4 and saved ~= SPTouchHUDCharDB)
 assert(saved.version == 5 and saved.arcX == 1 and saved.scale == 1.1 and saved.opacity == 0.84 and next(saved.positions) == nil)
 assert(saved.sets[1].label == "Principal" and saved.sets[1].color == "abcdef")
 assert(saved.sets[3].text == "8:12,7:2,8:1" and saved.sets[2].text == "4,5,6")
@@ -364,12 +371,12 @@ local function checkPreset(name, leftHanded, width, height, leftInset, rightInse
     local launcher
     for _, child in ipairs(UIParent.children) do
         for _, candidate in ipairs(child.children) do
-            if candidate.label and candidate.label:GetText() == "⚙" then launcher = child end
+            if candidate.label and candidate.label:GetText() == "Editar" then launcher = child end
         end
     end
     local menuScale = assert(launcher):GetScale()
-    local menuRect = rect((w - 28 * menuScale) / 2, h + launcher.point[5] * menuScale - 14 * menuScale,
-                          28 * menuScale, 28 * menuScale)
+    local menuRect = rect((w - 134 * menuScale) / 2, h + launcher.point[5] * menuScale - 18 * menuScale,
+                          134 * menuScale, 36 * menuScale)
     assert(contains(safe, menuRect) and not overlaps(menuRect, stick) and not overlaps(menuRect, jump))
     assert(contains(safe, bounds) and not overlaps(bounds, stick))
     local attack
@@ -493,13 +500,13 @@ click(overlay, "1")
 local scale = hud:GetScale()
 cursorX, cursorY = (hud:GetLeft() + 139) * scale, (hud:GetBottom() + 32) * scale
 canvas.scripts.OnClick()
-assert(math.abs(SPTouchHUDCharDB.positions[1][2] - 32) < 0.001)
+assert(math.abs(saved.positions[1][2] - 32) < 0.001)
 proxy.scripts.OnDragStart(proxy)
 proxy.point[5] = proxy.point[5] + 4 * scale
 proxy.scripts.OnDragStop(proxy)
-assert(math.abs(SPTouchHUDCharDB.positions[1][2] - 36) < 0.001)
+assert(math.abs(saved.positions[1][2] - 36) < 0.001)
 click(toolbar, "Maior")
-assert(first:GetWidth() == 52 and SPTouchHUDCharDB.positions[1][3] == 46)
+assert(first:GetWidth() == 52 and saved.positions[1][3] == 46)
 cursorX, cursorY = 0, 0
 canvas.scripts.OnClick()
 assert(first:GetWidth() == 52 and math.abs(first.point[5] - 36) < 0.001)
@@ -508,12 +515,12 @@ canvas.scripts.OnClick()
 assert(math.abs(first.point[5] - 36) < 0.001, "overlapping hitbox should be rejected")
 click(overlay, "Principal")
 click(toolbar, "Menor")
-assert(SPTouchHUDCharDB.positions[8][3] == 62)
+assert(saved.positions[8][3] == 62)
 click(toolbar, "Opacidade")
 assert(math.abs(saved.buttonOpacity[8] - 0.85) < 0.001)
 click(toolbar, "Restaurar botões")
 assert(next(saved.buttonOpacity) == nil)
-assert(first:GetWidth() == 48 and first.point[5] == 30 and next(SPTouchHUDCharDB.positions) == nil)
+assert(first:GetWidth() == 48 and first.point[5] == 30 and next(saved.positions) == nil)
 combat = true
 fire("PLAYER_REGEN_DISABLED")
 assert(not overlay:IsShown())
@@ -523,14 +530,14 @@ SlashCmdList.SPTOUCHHUD()
 print("sptouchhud: move by drag or tap, resize, reject unsafe geometry, restore, exit on lockdown")
 
 click(editor, "HUD 2.0 clássico")
-assert(SPTouchHUDCharDB.classic and not SPTouchHUDCharDB.hideEmpty)
+assert(saved.classic and not saved.hideEmpty)
 assert(first:GetWidth() == 44 and hud.children[12]:IsShown() and not pageButton:IsShown())
 assert(not next(first.icon.masks))
 click(editor, "Restaurar padrão")
-assert(not SPTouchHUDCharDB.classic and not SPTouchHUDCharDB.left and SPTouchHUDCharDB.hideEmpty)
-assert(SPTouchHUDCharDB.sets[2].text == "4,5,6" and hud:GetAttribute("set") == 1)
+assert(not saved.classic and not saved.left and saved.hideEmpty)
+assert(saved.sets[2].text == "4,5,6" and hud:GetAttribute("set") == 1)
 assert(first:GetWidth() == 48 and not hud.children[7]:IsShown() and pageButton:IsShown())
-assert(next(first.icon.masks))
+assert(not next(first.icon.masks))
 assert(nativeWrites == 0)
 print("sptouchhud: classic fallback, reset, and zero mutations of native action frames")
 
@@ -545,3 +552,57 @@ assert(#deferred == 1 and first:GetAttribute("action") == before)
 deferred[1]()
 assert(first:GetAttribute("action") ~= before)
 print("sptouchhud: coalesces slot and talent events before updating secure attributes")
+
+-- Direct button, named spellbook entries (including unbarred spells) and source-index stability.
+C_Timer.After = nil
+local spellIndex = 90071
+Enum = {SpellBookSpellBank = {Player = 0}, SpellBookItemType = {Spell = 1}}
+C_Spell.GetSpellTexture = function(id) return id + 500 end
+C_SpellBook = {
+    GetNumSpellBookSkillLines = function() return 1 end,
+    GetSpellBookSkillLineInfo = function() return {itemIndexOffset = 3, numSpellBookItems = 3} end,
+    GetSpellBookItemInfo = function(i, bank)
+        assert(bank == 0 and i >= 4 and i <= 6)
+        return {spellID = spellIndex + i - 4, name = "Livro " .. i, itemType = 1, iconID = 500 + spellIndex + i - 4,
+            isPassive = i == 5, isOffSpec = i == 6}
+    end,
+}
+local open, utilities
+for _, item in ipairs(frames) do
+    if item.label and item.label:GetText() == "Editar" then open = item end
+    if item.label and item.label:GetText() == "Bolsas" then utilities = item end
+end
+editor:Hide()
+assert(open and open:GetAttribute("type") == nil)
+open.scripts.OnClick(open)
+assert(overlay:IsShown())
+click(overlay, "Principal")
+fire("SPELLS_CHANGED")
+assert(editor:IsShown() and picker:IsShown())
+click(picker, "Livro 4")
+assert(main:GetAttribute("type") == "spell" and main:GetAttribute("action") == nil)
+assert(main:GetAttribute("spell") == spellIndex and main.icon:GetTexture() == spellIndex + 500)
+click(overlay, "Principal")
+click(picker, "Ataque automático")
+click(overlay, "1")
+click(picker, "Livro 4")
+assert(first:GetAttribute("spell") == spellIndex and saved.sets[1].text:find("s90071", 1, true))
+local before = saved.sets[1].text
+click(overlay, "2")
+fire("ACTIONBAR_SLOT_CHANGED", 0)
+click(picker, "Livro 4")
+assert(second:GetAttribute("spell") == spellIndex and first:GetAttribute("spell") == nil and saved.sets[1].text ~= before)
+local cleared = false
+function GetCursorInfo() return "spell", 4, "spell", spellIndex end
+function ClearCursor() cleared = true end
+local proxy = findChild(overlay, "Principal")
+proxy.scripts.OnReceiveDrag(proxy)
+assert(cleared and main:GetAttribute("spell") == spellIndex)
+for i = 1, 6 do assert(hud.children[i]:GetAttribute("spell") ~= spellIndex) end
+click(overlay, "Concluir")
+local opened = 0
+function ToggleAllBags() opened = opened + 1 end
+assert(utilities and utilities:GetAttribute("type") == nil)
+utilities.scripts.OnClick(utilities)
+assert(opened == 1)
+print("sptouchhud: F12 = JUMP, modal Editar, live spell updates, spellbook assign/drop/dedup and inventory dispatch")

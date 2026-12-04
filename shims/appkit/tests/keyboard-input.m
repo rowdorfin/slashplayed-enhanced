@@ -85,6 +85,16 @@ static void sp_test_hud_multitouch(SPInputView *view, SPJoystick *stick) {
                   fabs(CGRectGetMaxY(safe) - CGRectGetMaxY(jump.frame) - 8) < 0.01,
                   @"The stick leaves the lower chat strip and its outer margin tappable. Jump is inside the opposite safe lane.");
 
+    [sp_events removeAllObjects];
+    SPTestTouch *jumpTouch = sp_test_touch(nil, jump.center);
+    SPTestEvent *jumpEvent = sp_test_event(@[jumpTouch]);
+    jumpTouch.target = [view hitTest:jumpTouch.at withEvent:jumpEvent];
+    sp_test_check(jumpTouch.target == jump, @"UIKit routes the visible Jump face to its exclusive owner.");
+    sp_test_send(jumpTouch, UITouchPhaseBegan, jumpEvent);
+    sp_test_send(jumpTouch, UITouchPhaseCancelled, jumpEvent);
+    sp_test_check(sp_events.count == 2 && ((SPEvent *)sp_events.firstObject)->keyCode == sp_hid_to_mac[0x45] &&
+                  ((SPEvent *)sp_events.firstObject)->type == SPKeyDown && ((SPEvent *)sp_events.lastObject)->type == SPKeyUp &&
+                  !sp_touch_keys.count && !sp_mouse_buttons, @"Jump cancellation emits only its binding pair.");
     SPKeyboardButton *run = sp_test_keyboard_button(view, @"autorun");
     sp_test_check(!run.hidden, @"The explicit autorun control is available with WASD.");
     SPTestTouch *runner = sp_test_touch(run, run.center);
@@ -103,11 +113,19 @@ static void sp_test_hud_multitouch(SPInputView *view, SPJoystick *stick) {
                   @"A fresh joystick touch clears autorun and immediately owns movement.");
 
     [sp_events removeAllObjects];
+    sp_mouse = CGPointMake(12, 16);
+    sp_set_mouse_frozen(YES);
     sp_test_send(tap, UITouchPhaseBegan, event);
     sp_test_send(tap, UITouchPhaseEnded, event);
     sp_test_check([sp_test_buttons() isEqual:@[@(SPLeftMouseDown), @(SPLeftMouseUp)]] &&
                   [sp_touch_keys containsIndex:0x04], @"Walking and tapping the HUD emit one click without changing movement.");
 
+    for (SPEvent *edge in sp_events) {
+        if (edge->type == SPLeftMouseDown || edge->type == SPLeftMouseUp)
+            sp_test_check(edge->touchTransition && CGPointEqualToPoint(edge->location, sp_from_uikit(tap.at)),
+                          @"Primary down and up snapshot the finger instead of the frozen cursor.");
+    }
+    sp_set_mouse_frozen(NO);
     sp_test_send(camera, UITouchPhaseBegan, event);
     camera.at = CGPointMake(475, 230);
     sp_test_send(camera, UITouchPhaseMoved, event);

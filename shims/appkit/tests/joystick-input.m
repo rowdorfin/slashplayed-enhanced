@@ -190,8 +190,8 @@ static void sp_test_full_gamepad(SPInputView *view, SPJoystick *stick, void (^do
             },
             ^{
                 sp_test_check(sp_test_axis(stick, 1, 0) && pad.rightThumbstick.yAxis.value > 0.97 &&
-                              pad.leftShoulder.pressed && pad.rightShoulder.pressed && pad.buttonA.pressed &&
-                              sp_events.count == 0, @"Both sticks and three held buttons reach GameController together.");
+                              pad.leftShoulder.pressed && pad.rightShoulder.pressed && !pad.buttonA.pressed &&
+                              [sp_touch_keys containsIndex:0x45] && sp_events.count == 1, @"Jump remains a dedicated keyboard binding while both axes and shoulders reach GameController.");
                 sp_test_send(a, UITouchPhaseEnded, sp_test_event(@[walk, look, a, lb, rb]));
                 sp_test_send(look, UITouchPhaseCancelled, sp_test_event(@[walk, look, lb, rb]));
             },

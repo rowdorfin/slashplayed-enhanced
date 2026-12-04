@@ -37,7 +37,7 @@ static const CGFloat sp_keyboard_default_size = 76, sp_keyboard_min_size = 44, s
 
 @implementation SPKeyboardButton {
     NSString *_name, *_enabledKey, *_positionKey, *_pressedGamepadElement;
-    unsigned _usage;
+    unsigned _usage, _pressedUsage;
     BOOL _actionActive, _layoutDeferred;
     UIView *_face;
     UILabel *_label;
@@ -111,6 +111,9 @@ static const CGFloat sp_keyboard_default_size = 76, sp_keyboard_min_size = 44, s
     _gamepadElement = [element copy];
 }
 - (void)releaseKeyWithReason:(NSString *)reason {
+    if (_touch && (_keyDown || _pressedGamepadElement))
+        sp_touch_trace(_name, [reason isEqualToString:@"touch ended"] ? @"up" : @"cancel",
+                       _pressedGamepadElement ?: (_pressedUsage == 0x45 ? @"F12/JUMP" : @"keyboard"), _touch, self.superview);
     _latched = NO;
     if (_pressedGamepadElement) {
         [self.gamepad setGamepadButton:_pressedGamepadElement pressed:NO];
@@ -118,7 +121,7 @@ static const CGFloat sp_keyboard_default_size = 76, sp_keyboard_min_size = 44, s
     }
     if (_keyDown) {
         if (_usage == 0x2C) sp_space_last_release = reason;
-        sp_touch_key(_usage, NO);
+        sp_touch_key(_pressedUsage, NO);
     }
     _keyDown = NO;
     [self setHighlighted:NO];
@@ -207,7 +210,7 @@ static const CGFloat sp_keyboard_default_size = 76, sp_keyboard_min_size = 44, s
     _face.layer.cornerRadius = self.compactHUD ? face / 2 : 8;
     _face.layer.borderWidth = self.compactHUD ? 1 : 1.5;
     _label.text = self.compactHUD && [_name isEqualToString:@"autorun"] ? @"⇈" : self.accessibilityLabel;
-    if (_handle) _label.text = self.compactHUD ? @"↑" : @"Pular";
+    if (_handle) _label.text = @"Pular";
     if (self.gamepadElement) {
         if ([self.gamepadElement isEqualToString:GCInputLeftShoulder]) _label.text = @"LB";
         else if ([self.gamepadElement isEqualToString:GCInputRightShoulder]) _label.text = @"RB";
@@ -262,9 +265,11 @@ static const CGFloat sp_keyboard_default_size = 76, sp_keyboard_min_size = 44, s
         if (self.gamepadElement && [self.gamepad setGamepadButton:self.gamepadElement pressed:YES])
             _pressedGamepadElement = self.gamepadElement;
         else if (_usage && !_keyDown) {
-            sp_touch_key(_usage, YES);
+            _pressedUsage = self.compactHUD && _handle ? 0x45 : _usage;
+            sp_touch_key(_pressedUsage, YES);
             _keyDown = YES;
         }
+        sp_touch_trace(_name, @"down", _pressedGamepadElement ?: (_pressedUsage == 0x45 ? @"F12/JUMP" : @"keyboard"), touch, self.superview);
         [self setHighlighted:YES];
         if (!self.compactHUD) [_handle touchesBegan:[NSSet setWithObject:touch] withEvent:event];
         break;

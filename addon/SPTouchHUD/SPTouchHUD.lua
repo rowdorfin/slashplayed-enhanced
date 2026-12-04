@@ -34,7 +34,7 @@ local attackIcon = "Interface\\Icons\\Ability_MeleeDamage"
 local barForPage = {}
 for index, page in ipairs(barPages) do barForPage[page] = index end
 local account, layout, menu, nextPage, appliedClassic, resetSelection
-local stopEditing, updateView
+local stopEditing, updateView, editActionsDirect, profileKey
 local events = CreateFrame("Frame")
 local api = C_ActionBar or {}
 
@@ -51,17 +51,26 @@ end
 local function parseSlots(text)
     local slots, seen = {}, {}
     for token in text:gmatch("[^,%s]+") do
-        local bar, first, last = token:match("^(%d):(%d+)%-(%d+)$")
-        if not bar then bar, first = token:match("^(%d):(%d+)$") end
-        if not bar then bar = token:match("^(%d)$"); first, last = 1, 12 end
-        bar, first = tonumber(bar), tonumber(first)
-        last = tonumber(last) or first
-        if not barPages[bar] or not first or first < 1 or last > 12 or first > last then return end
-        for index = first, last do
-            local slot = (barPages[bar] - 1) * 12 + index
-            if not seen[slot] then
+        local spell = tonumber(token:match("^s(%d+)$"))
+        if spell then
+            if spell < 1 or spell > 2147483647 then return end
+            if not seen[-spell] then
                 if #slots == maxButtons then return end
-                slots[#slots + 1], seen[slot] = slot, true
+                slots[#slots + 1], seen[-spell] = -spell, true
+            end
+        else
+            local bar, first, last = token:match("^(%d):(%d+)%-(%d+)$")
+            if not bar then bar, first = token:match("^(%d):(%d+)$") end
+            if not bar then bar = token:match("^(%d)$"); first, last = 1, 12 end
+            bar, first = tonumber(bar), tonumber(first)
+            last = tonumber(last) or first
+            if not barPages[bar] or not first or first < 1 or last > 12 or first > last then return end
+            for index = first, last do
+                local slot = (barPages[bar] - 1) * 12 + index
+                if not seen[slot] then
+                    if #slots == maxButtons then return end
+                    slots[#slots + 1], seen[slot] = slot, true
+                end
             end
         end
     end
@@ -71,7 +80,7 @@ end
 local function encodeSlots(slots)
     local tokens = {}
     for i, slot in ipairs(slots) do
-        tokens[i] = barForPage[math.ceil(slot / 12)] .. ":" .. ((slot - 1) % 12 + 1)
+        tokens[i] = slot < 0 and ("s" .. -slot) or barForPage[math.ceil(slot / 12)] .. ":" .. ((slot - 1) % 12 + 1)
     end
     return table.concat(tokens, ",")
 end
@@ -92,7 +101,7 @@ local function usePreset(index)
     for i = 1, 3 do
         layout.sets[i] = {label = "Conjunto " .. i, color = colors[i], text = preset[3 + i]}
     end
-    SPTouchHUDCharDB = layout
+    SPTouchHUDProfiles[profileKey] = layout
     resetSelection = true
 end
 
@@ -121,9 +130,21 @@ local function cleanLabel(label, index)
 end
 
 local function loadLayout()
-    layout = SPTouchHUDCharDB
+    local w, h = UIParent:GetWidth(), UIParent:GetHeight()
+    if GetPhysicalScreenSize then w, h = GetPhysicalScreenSize() end
+    profileKey = math.max(w, h) / math.max(1, math.min(w, h)) >= 1.65 and "phone" or "tablet"
+    SPTouchHUDProfiles = type(SPTouchHUDProfiles) == "table" and SPTouchHUDProfiles or {}
+    layout = SPTouchHUDProfiles[profileKey]
+    if not layout and not SPTouchHUDProfiles.active and type(SPTouchHUDCharDB) == "table" then
+        -- The old kit reads this table on rollback. Validation below copies its nested data.
+        layout = {}
+        for key, value in pairs(SPTouchHUDCharDB) do layout[key] = value end
+    end
+    SPTouchHUDProfiles.active = profileKey
+    SPTouchHUDProfiles[profileKey] = layout
     if type(layout) ~= "table" then
-        usePreset(2)
+        usePreset(profileKey == "phone" and 1 or 3)
+        layout.mainSlot = 1
         return
     end
     if layout.version ~= layoutVersion then
@@ -132,7 +153,7 @@ local function loadLayout()
         layout.scale, layout.opacity = scale, opacity
     end
     local mainSlot = tonumber(layout.mainSlot)
-    if not mainSlot or mainSlot % 1 ~= 0 or not barForPage[math.ceil(mainSlot / 12)] then
+    if not mainSlot or mainSlot % 1 ~= 0 or (not barForPage[math.ceil(mainSlot / 12)] and (mainSlot >= 0 or mainSlot < -2147483647)) then
         layout.mainSlot = nil
     else
         layout.mainSlot = mainSlot
@@ -157,7 +178,8 @@ local function loadLayout()
             if not fits(i, cell) then layout.positions = {}; break end
         end
     end
-    if type(layout.sets) ~= "table" then layout.sets = {} end
+    local oldSets = type(layout.sets) == "table" and layout.sets or {}
+    layout.sets = {}
     layout.x, layout.y = bound(layout.x, 0.79, 0, 1), bound(layout.y, 0.39, 0, 1)
     layout.left = layout.left == true
     layout.classic = layout.classic == true
@@ -170,7 +192,7 @@ local function loadLayout()
         layout[spec[1]] = i >= 4 and math.floor(value) or value
     end
     for i = 1, 3 do
-        local set = type(layout.sets[i]) == "table" and layout.sets[i] or {}
+        local set = type(oldSets[i]) == "table" and oldSets[i] or {}
         layout.sets[i] = {
             label = cleanLabel(set.label, i),
             color = validColor(set.color) and set.color or colors[i],
@@ -181,14 +203,17 @@ end
 
 local function updateTint(button, refreshUsable)
     local slot = button:GetAttribute("action")
-    if not slot or not button.icon:GetTexture() then return end
+    local spell = button:GetAttribute("spell")
+    if not (spell or slot) or not button.icon:GetTexture() then return end
     local range = api.IsActionInRange or IsActionInRange
     local inRange
-    if range and UnitExists("target") then inRange = range(slot, "target") end
+    if spell then range = C_Spell and C_Spell.IsSpellInRange end
+    if range and UnitExists("target") then inRange = range(spell or slot, "target") end
     if refreshUsable then
         local usable = api.IsUsableAction or IsUsableAction
         button.canUse, button.noResource = true, false
-        if usable then button.canUse, button.noResource = usable(slot) end
+        if spell then usable = C_Spell and C_Spell.IsSpellUsable end
+        if usable then button.canUse, button.noResource = usable(spell or slot) end
     end
     local canUse, noResource = button.canUse, button.noResource
     if readable(inRange) and (inRange == false or inRange == 0) then
@@ -212,6 +237,19 @@ end
 
 local function updateCooldown(button)
     local slot = button:GetAttribute("action")
+    local spell = button:GetAttribute("spell")
+    if spell and C_Spell and button.icon:GetTexture() then
+        local info = C_Spell.GetSpellCooldown and C_Spell.GetSpellCooldown(spell)
+        if readable(info) and info then
+            setCooldown(button.cooldown, info.isEnabled, info.startTime, info.duration, info.modRate)
+        else button.cooldown:Clear() end
+        local charges = C_Spell.GetSpellCharges and C_Spell.GetSpellCharges(spell)
+        if readable(charges) and charges then
+            setCooldown(button.charge, true, charges.cooldownStartTime, charges.cooldownDuration, charges.chargeModRate)
+            button.count:SetText(charges.currentCharges)
+        else button.charge:Clear(); button.count:SetText("") end
+        return
+    end
     if not slot or not button.icon:GetTexture() then
         button.cooldown:Clear()
         button.charge:Clear()
@@ -258,11 +296,13 @@ local function refresh(button)
     local slot = button:GetAttribute("action")
     local texture = api.GetActionTexture or GetActionTexture
     local icon = slot and texture and texture(slot)
+    local spell = button:GetAttribute("spell")
+    if spell and C_Spell and C_Spell.GetSpellTexture then icon = C_Spell.GetSpellTexture(spell) end
     if not readable(icon) then icon = nil end
-    if not slot and button == main then icon = attackIcon end
+    if not slot and not spell and button == main then icon = attackIcon end
     button.icon:SetTexture(icon or nil)
     if button == main then
-        button.emptyIcon:SetShown(slot ~= nil and not icon)
+        button.emptyIcon:SetShown((spell ~= nil or slot ~= nil) and not icon)
     end
     updateCooldown(button)
     updateTint(button, true)
@@ -299,18 +339,23 @@ local updateSlot = [=[
     local hud = self:GetParent()
     local bank = hud:GetAttribute("bank")
     local slot = self:GetAttribute("slot-" .. bank .. "-" .. message)
-    if bank == 0 and slot and slot <= 12 then
+    if bank == 0 and slot and slot > 0 and slot <= 12 then
         slot = slot + (hud:GetAttribute("mainpage") - 1) * 12
     end
-    if slot ~= self:GetAttribute("action") then self:SetAttribute("action", slot) end
+    local spell = slot and slot < 0 and -slot or nil
+    self:SetAttribute("spell", spell)
+    self:SetAttribute("action", slot and slot > 0 and slot or nil)
+    self:SetAttribute("type", spell and "spell" or "action")
     if slot then self:Show() else self:Hide() end
 ]=]
 local updateMain = [=[
     local slot = self:GetAttribute("main-slot")
     local page = self:GetParent():GetAttribute("mainpage")
-    if slot and slot <= 12 then slot = slot + (page - 1) * 12 end
-    self:SetAttribute("type", slot and "action" or "macro")
-    if slot ~= self:GetAttribute("action") then self:SetAttribute("action", slot) end
+    if slot and slot > 0 and slot <= 12 then slot = slot + (page - 1) * 12 end
+    local spell = slot and slot < 0 and -slot or nil
+    self:SetAttribute("spell", spell)
+    self:SetAttribute("action", slot and slot > 0 and slot or nil)
+    self:SetAttribute("type", spell and "spell" or slot and "action" or "macro")
 ]=]
 local selectSet = [=[
     local hud = self:GetParent()
@@ -445,7 +490,7 @@ end
 
 local function createHUD()
     root = CreateFrame("Frame", "SPTouchHUDFrame", UIParent, "SecureHandlerStateTemplate")
-    root:SetFrameStrata("HIGH")
+    root:SetFrameStrata("LOW")
     root:SetClampedToScreen(true)
     root:SetAttribute("mainpage", 1)
     root:SetAttribute("set", 1)
@@ -454,6 +499,11 @@ local function createHUD()
     local function actionButton()
         local button = CreateFrame("Button", nil, root, "SecureActionButtonTemplate")
         button:RegisterForClicks("LeftButtonUp")
+        button:HookScript("PostClick", function(self)
+            if account.trace then
+                print("SPTouchHUD: ação na soltura", self:GetAttribute("type"), self:GetAttribute("action") or self:GetAttribute("spell") or "")
+            end
+        end)
         button:SetAttribute("useOnKeyDown", false)
         button:SetAttribute("type", "action")
         button:SetAttribute("_childupdate-slots", updateSlot)
@@ -472,7 +522,7 @@ local function createHUD()
         button.count = countOverlay:CreateFontString(nil, "OVERLAY", "NumberFontNormal")
         button.count:SetPoint("BOTTOMRIGHT", -9, 7)
         button:HookScript("OnAttributeChanged", function(self, name)
-            if name == "action" then refresh(self) end
+            if name == "action" or name == "spell" then refresh(self) end
         end)
         return button
     end
@@ -482,7 +532,7 @@ local function createHUD()
     main:SetAttribute("macrotext", "/startattack")
     main.emptyIcon = main:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     main.emptyIcon:SetPoint("CENTER")
-    main.emptyIcon:SetText("—")
+    main.emptyIcon:SetText("-")
     refresh(main)
     buttons[maxButtons + 1] = main
     for i = 1, 3 do
@@ -541,13 +591,23 @@ local function createHUD()
     local interact = macro("", "/click GamepadMainActionBarFramePageUnitTopCenteredAnchorTopBarActionButton5 LeftButton 1\n/click GamepadMainActionBarFramePageUnitTopCenteredAnchorTopBarActionButton5 LeftButton 0")
     local interactIcon = glyph(interact, "crosshair_interact_32", "Interface\\CURSOR\\Speak")
     local utilityParent = CreateFrame("Frame", nil, UIParent)
-    utilityParent:SetFrameStrata("HIGH")
+    utilityParent:SetFrameStrata("MEDIUM")
     utilityParent:SetSize(182, 44)
-    menu = textButton(utilityParent, "⚙", nil, "BackdropTemplate")
-    menu:SetSize(28, 28)
-    menu:SetPoint("CENTER", utilityParent, "CENTER")
+    menu = textButton(utilityParent, "Menu", nil, "BackdropTemplate")
+    setCircular(menu, false)
+    menu:SetSize(60, 36)
+    menu:SetPoint("LEFT", utilityParent, "CENTER", 2, 0)
+    menu.edit = textButton(utilityParent, "Editar", function()
+        if InCombatLockdown() then print("SPTouchHUD: edite fora de combate."); return end
+        menu.panel:Hide()
+        if account.trace then print("SPTouchHUD: Editar na soltura") end
+        editActionsDirect(true)
+    end, "BackdropTemplate")
+    setCircular(menu.edit, false)
+    menu.edit:SetSize(68, 36)
+    menu.edit:SetPoint("RIGHT", utilityParent, "CENTER", -2, 0)
     local panel = CreateFrame("Frame", nil, utilityParent)
-    panel:SetSize(176, layout.auxiliaries and 162 or 40)
+    panel:SetSize(176, layout.auxiliaries and 202 or 40)
     panel:SetPoint("TOP", menu, "BOTTOM", 0, -3)
     panel:Hide()
     menu:SetScript("OnClick", function() panel:SetShown(not panel:IsShown()) end)
@@ -571,6 +631,16 @@ local function createHUD()
     end)
     utility("Chat", function() if ChatFrameUtil and ChatFrameUtil.OpenChat then ChatFrameUtil.OpenChat(nil) end end)
     utility("Opções", command("ToggleGameMenu"))
+    utility("Chat +/-", function()
+        if InCombatLockdown() or not ChatFrame1 then return end
+        if ChatFrame1.minimized and FCF_MaximizeFrame then FCF_MaximizeFrame(ChatFrame1)
+        elseif FCF_MinimizeFrame then FCF_MinimizeFrame(ChatFrame1, "LEFT") end
+    end)
+    utility("Missões +/-", function()
+        if not InCombatLockdown() and ObjectiveTrackerFrame and ObjectiveTrackerFrame.ToggleCollapsed then
+            ObjectiveTrackerFrame:ToggleCollapsed()
+        end
+    end)
     menu.panel = panel
     root.UpdateInteract = function()
         local available = _G[interactName] ~= nil
@@ -587,8 +657,9 @@ local function placeArcMenu(scale)
     host:SetScale(scale)
     host:SetAlpha(layout.opacity)
     host:SetPoint("CENTER", UIParent, "TOP", 0, -UIParent:GetHeight() * 0.09 / scale)
-    host:SetSize(28, 28)
-    panel:SetSize(176, layout.auxiliaries and 162 or 40)
+    host:SetSize(134, 36)
+    menu.edit:Show()
+    panel:SetSize(176, layout.auxiliaries and 202 or 40)
     panel:ClearAllPoints()
     panel:SetPoint("TOP", menu, "BOTTOM", 0, -3)
     for i = 4, #utilities do
@@ -596,7 +667,7 @@ local function placeArcMenu(scale)
         button:ClearAllPoints()
         button:SetSize(82, 36)
         button:SetPoint("TOPLEFT", panel, "TOPLEFT", index % 2 * 90, -math.floor(index / 2) * 39)
-        setCircular(button, true)
+        setCircular(button, false)
         button:SetShown(i == 4 or layout.auxiliaries)
     end
     menu:Show()
@@ -651,6 +722,7 @@ local function placeClassic(largest)
         setCircular(button, false)
     end
     menu:Hide()
+    menu.edit:Hide()
     host:SetShown(account.enabled and layout.auxiliaries)
     panel:SetShown(host:IsShown())
 end
@@ -665,7 +737,18 @@ local function arcSpace(w, h)
     -- The side margin covers the remaining landscape inset after the game crop.
     local left = w * joystickLane
     local right = w - math.max(w * 0.06, 48 * point)
-    local bottom = h * 0.21 + math.max(8, 8 * point)
+    -- Reserve the Jump corner only where its x-range intersects an actual hit target.
+    -- Allow for the landscape inset both before and after the client crops the game rect.
+    local available = right - left
+    local scale = math.min(layout.scale * point, available / arcWidth)
+    local nearJump = arcWidth - (math.max(w * 0.09, 64 * point) + 48 * point - (w - right)) / scale
+    local clearance = arcHeight
+    for i = 1, #arc + 1 do
+        local cell = i > #arc and pageCell or layout.positions[i] or arc[i]
+        local radius = cell[3] / 2 + 3
+        if cell[1] + radius >= nearJump then clearance = math.min(clearance, cell[2] - radius) end
+    end
+    local bottom = math.max(0.105 * h, h * 0.21 + math.max(8, 8 * point) - clearance * scale)
     return left, bottom, right - left, h * 0.84 - bottom
 end
 
@@ -691,23 +774,42 @@ local function placeArc()
         local button = i <= arcSize and buttons[i] or utilities[i - arcSize]
         place(button, layout.positions[i] or cell)
         button:SetAlpha(layout.buttonOpacity[i] or 1)
-        if i <= arcSize or button == main then styleAction(button, true) else setCircular(button, true) end
+        if i <= arcSize or button == main then styleAction(button, false) else setCircular(button, true) end
     end
     place(nextPage, pageCell)
     placeArcMenu(math.min(pointScale(w, h), w / 320, h / 400))
 end
 
+local function actionIdentity(slot)
+    if slot < 0 then return "spell:" .. -slot end
+    local info = api.GetActionInfo or GetActionInfo
+    if info then
+        local kind, id = info(slot)
+        if readable(kind) and readable(id) and kind == "spell" and id then return "spell:" .. id end
+    end
+    return slot
+end
+
+local function effectiveSlot(slot, bank)
+    if slot and slot > 0 and slot <= 12 then return slot + math.max(0, bank - 1) * 12 end
+    return slot
+end
+
 local function compileSlots()
-    local lists, occupied, largest = {}, {}, 0
+    local lists, occupied, keys, largest = {}, {}, {}, 0
+    local function keyFor(slot)
+        if not keys[slot] then keys[slot] = actionIdentity(slot) end
+        return keys[slot]
+    end
     compiledEntries = {}
     main:SetAttribute("main-slot", layout.mainSlot)
     local hasAction = api.HasAction or HasAction
     for i, set in ipairs(layout.sets) do lists[i] = parseSlots(set.text) end
     local function include(slot)
-        if not layout.hideEmpty then return true end
+        if slot < 0 or not layout.hideEmpty then return true end
         if occupied[slot] == nil then
             local value = hasAction and hasAction(slot)
-            occupied[slot] = not readable(value) or value ~= false
+            occupied[slot] = not hasAction or not readable(value) or (value and true or false)
         end
         return occupied[slot]
     end
@@ -718,11 +820,16 @@ local function compileSlots()
         for group, list in ipairs(lists) do
             local compact, source = {}, {}
             compiledEntries[bank * 3 + group] = source
+            local taken = {}
+            local primary = effectiveSlot(layout.mainSlot, bank)
+            if primary then taken[keyFor(primary)] = true end
             for i = 1, math.min(#list, limit) do
                 local slot = list[i]
-                local main = slot <= 12
+                local main = slot > 0 and slot <= 12
                 if main then slot = slot + math.max(0, bank - 1) * 12 end
-                if (main and bank == 0) or include(slot) then
+                local key = keyFor(slot)
+                if (layout.classic or not taken[key]) and ((main and bank == 0) or include(slot)) then
+                    taken[key] = true
                     compact[#compact + 1], source[#source + 1] = slot, i
                 end
             end
@@ -753,6 +860,11 @@ local function applyLayout()
     if InCombatLockdown() then pending = true; return end
     pending, slotsDirty = false, nil
     if not root then createHUD() end
+    if SetOverrideBinding and not events.jumpBound then
+        SetOverrideBinding(events, true, "F12", "JUMP")
+        events.jumpBound = true
+
+    end
     local largest = compileSlots()
     for i, set in ipairs(layout.sets) do
         local label = layout.classic and set.label or tostring(i)
@@ -771,7 +883,7 @@ local function applyLayout()
     syncTicker()
 end
 
-local function createPositionEditor(reopen, chooseAction)
+local function createPositionEditor(reopen, chooseAction, dropSpell)
     -- Independent preview targets intercept input so editing cannot cast an action.
     local overlay = CreateFrame("Frame", nil, UIParent)
     overlay:SetAllPoints(UIParent)
@@ -788,7 +900,7 @@ local function createPositionEditor(reopen, chooseAction)
     toolbar:EnableMouse(true)
     local status = toolbar:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     status:SetPoint("TOP", 0, -7)
-    local selected, moving, selectingAction
+    local selected, moving, selectingAction, append
     local proxies = {}
     local function position()
         local scale = root:GetScale()
@@ -835,8 +947,12 @@ local function createPositionEditor(reopen, chooseAction)
     for i, name in ipairs(editNames) do
         local index = i
         local proxy = textButton(overlay, name, function()
+            if selectingAction and dropSpell(index) then return end
             select(index)
             if selectingAction and (index <= arcSize or index == 8) then chooseAction(index) end
+        end)
+        proxy:SetScript("OnReceiveDrag", function()
+            if selectingAction then dropSpell(index) end
         end)
         proxy.icon = proxy:CreateTexture(nil, "ARTWORK")
         proxy.icon:SetSize(20, 20)
@@ -889,11 +1005,18 @@ local function createPositionEditor(reopen, chooseAction)
         status:SetText(editNames[selected] .. " · " .. math.floor(layout.buttonOpacity[selected] * 100 + 0.5) .. "%")
     end)
     toolbarButton("Voltar", 358, 74, function() stopEditing(); reopen() end)
+    local finish = textButton(overlay, "Concluir", function() stopEditing() end)
+    finish:SetSize(94, 38)
+    finish:SetPoint("TOP", UIParent, "TOP", 0, -12)
+    append = textButton(overlay, "Adicionar ação", function() chooseAction(10) end)
+    append:SetSize(116, 38)
+    append:SetPoint("LEFT", finish, "RIGHT", 4, 0)
     return function(choose)
         selectingAction = choose == true
         if InCombatLockdown() or not root or layout.classic then return end
         editor:Hide()
         toolbar:SetScale(math.min(1, UIParent:GetWidth() / 445))
+        append:SetShown(selectingAction)
         select(1)
         position()
         overlay:Show()
@@ -927,6 +1050,11 @@ local function createEditor()
     editor:SetBackdrop({bgFile = "Interface\\Buttons\\WHITE8X8"})
     editor:SetBackdropColor(0.07, 0.08, 0.11, 0.97)
     editor:Hide()
+    local blocker = CreateFrame("Button", nil, UIParent)
+    blocker:SetAllPoints(UIParent)
+    blocker:SetFrameStrata("DIALOG")
+    blocker:EnableMouse(true)
+    blocker:Hide()
     local function label(title, x, y)
         local item = editor:CreateFontString(nil, "OVERLAY", "GameFontNormal")
         item:SetPoint("TOPLEFT", x, y)
@@ -950,13 +1078,15 @@ local function createEditor()
         return item
     end
     local showPicker, hidePicker, showActionPicker
+    local receiveSpell
     local editPositions = createPositionEditor(function() editor:Show() end, function(index)
         editor:Show()
         showActionPicker(index)
-    end)
+    end, function(index) return receiveSpell(index) end)
+    editActionsDirect = editPositions
     local editActions = button("Escolher ações", 142, -6, 137, function() editPositions(true) end)
     local editButtons = button("Mover botões", 286, -6, 120, function() editPositions(false) end)
-    label("SPTouchHUD 5.0", 16, -12)
+    label("SPTouchHUD 6.0", 16, -12)
     local advanced = {label("Conjunto                           Cor RGB     Barras e slots", 16, -52)}
     local advancedShown = false
     local function toggleAdvanced(value)
@@ -998,7 +1128,7 @@ local function createEditor()
             value = bound(value + direction * step, spec[4], spec[2], spec[3])
             box:SetText(index <= 2 and string.format("%.2f", value) or tostring(value))
         end
-        local minus = button("−", x - 3, -198, 19, function() adjust(-1) end)
+        local minus = button("-", x - 3, -198, 19, function() adjust(-1) end)
         local plus = button("+", x + 60, -198, 19, function() adjust(1) end)
         if index >= 3 then
             classicFields[#classicFields + 1] = {heading, fields[index], minus, plus}
@@ -1017,9 +1147,9 @@ local function createEditor()
         end
         mirror:SetText(layout.left and "Canhoto" or "Destro")
         enable:SetText(account.enabled and "HUD ligado" or "HUD desligado")
-        empty:SetText(layout.hideEmpty and "Ocultar ✓" or "Ocultar vazios")
+        empty:SetText(layout.hideEmpty and "Ocultar +" or "Ocultar vazios")
         empty:SetShown(layout.classic)
-        aux:SetText(layout.auxiliaries and "Auxiliares ✓" or "Auxiliares")
+        aux:SetText(layout.auxiliaries and "Auxiliares +" or "Auxiliares")
         grip:SetShown(not InCombatLockdown())
         editButtons:SetShown(not layout.classic and not InCombatLockdown())
         editActions:SetShown(not layout.classic and not InCombatLockdown())
@@ -1112,7 +1242,7 @@ local function createEditor()
     picker:SetBackdropColor(0.07, 0.08, 0.11, 1)
     picker:Hide()
     local title = picker:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    title:SetPoint("TOPLEFT", 16, -16)
+    title:SetPoint("TOPLEFT", 200, -12)
     local note = picker:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     note:SetPoint("BOTTOMLEFT", 16, 25)
     local function pickerButton(caption, x, y, width, action)
@@ -1122,23 +1252,47 @@ local function createEditor()
         return item
     end
     local currentSet, currentBar, slots, selectedButton, entry, currentSlot
+    local book, bookPage = {}, 1
+    local function readBook()
+        local list, seen = {}, {}
+        if not (C_SpellBook and C_SpellBook.GetNumSpellBookSkillLines and Enum and Enum.SpellBookItemType) then return list end
+        for line = 1, C_SpellBook.GetNumSpellBookSkillLines() do
+            local skill = C_SpellBook.GetSpellBookSkillLineInfo(line)
+            if skill then
+                for i = skill.itemIndexOffset + 1, skill.itemIndexOffset + skill.numSpellBookItems do
+                    local info = C_SpellBook.GetSpellBookItemInfo(i, Enum.SpellBookSpellBank.Player)
+                    if info and info.itemType == Enum.SpellBookItemType.Spell and not info.isPassive and not info.isOffSpec
+                        and info.spellID and not seen[info.spellID] then
+                        seen[info.spellID] = true
+                        list[#list + 1] = info
+                    end
+                end
+            end
+        end
+        table.sort(list, function(a, b) return a.name < b.name or (a.name == b.name and a.spellID < b.spellID) end)
+        return list
+    end
     local visibleEntries, visiblePosition
     local slotControls, earlier, later, clear, confirm = {}
     local bars = {"Principal", "Inf. esq.", "Inf. dir.", "Direita", "Esquerda", "Barra 6", "Barra 7", "Barra 8"}
     local function displaySlots()
         local selected = {}
         for _, slot in ipairs(slots) do selected[slot] = true end
-        local offset = (barPages[currentBar] - 1) * 12
-        local caption = selectedButton and editNames[selectedButton] or layout.sets[currentSet].label
-        title:SetText(caption .. " · " .. bars[currentBar])
+        local offset = currentBar and (barPages[currentBar] - 1) * 12 or (bookPage - 1) * 12
+        local caption = selectedButton and (editNames[selectedButton] or "Adicionar ação") or layout.sets[currentSet].label
+        title:SetText(caption .. " · " .. (bars[currentBar] or ("Grimório " .. bookPage .. "/" .. math.max(1, math.ceil(#book / 12)))))
         note:SetText(selectedButton and "As posições vazias da barra principal acompanham a postura." or
             #slots .. " / " .. maxButtons .. " posições selecionadas")
         for i, item in ipairs(slotControls) do
-            local slot = offset + i
+            local record = not currentBar and book[offset + i]
+            item:SetShown(currentBar ~= nil or record ~= nil)
+            local slot = record and -record.spellID or offset + i
             local displayed = currentBar == 1 and slot + (root:GetAttribute("mainpage") - 1) * 12 or slot
-            local icon, actionName = actionDetails(displayed)
+            local icon, actionName
+            if record then icon, actionName = record.iconID, record.name
+            elseif currentBar then icon, actionName = actionDetails(displayed) end
             item.icon:SetTexture(icon)
-            local mark = ((selectedButton and slot == currentSlot) or (not selectedButton and selected[slot])) and "✓ " or ""
+            local mark = ((selectedButton and slot == currentSlot) or (not selectedButton and selected[slot])) and "* " or ""
             item.name:SetText(mark .. (actionName or (icon and ("Ação " .. i) or ("Vazio " .. i))))
         end
     end
@@ -1149,38 +1303,73 @@ local function createEditor()
             displaySlots()
         end)
     end
+    pickerButton("Grimório", 16, -1, 98, function()
+        book, bookPage, currentBar = readBook(), 1, nil
+        displaySlots()
+    end)
+    pickerButton("<", 118, -1, 34, function()
+        if not currentBar and bookPage > 1 then bookPage = bookPage - 1; displaySlots() end
+    end)
+    pickerButton(">", 156, -1, 34, function()
+        if not currentBar and bookPage * 12 < #book then bookPage = bookPage + 1; displaySlots() end
+    end)
     local function commitAction()
         if selectedButton ~= 8 then layout.sets[currentSet].text = encodeSlots(slots) end
         applyLayout()
+        if selectedButton == 10 then
+            local entries = compiledEntries[root:GetAttribute("bank") * 3 + currentSet]
+            for position, source in ipairs(entries) do
+                if source == #slots then
+                    root:SetAttribute("set", currentSet + 3 * math.floor((position - 1) / arcSize))
+                    root:Execute(updatePage)
+                    break
+                end
+            end
+        end
         hidePicker()
         editor:Hide()
         editPositions(true)
+    end
+    local function assign(slot)
+        if selectedButton == 8 then
+            layout.mainSlot = slot
+            commitAction()
+            return
+        end
+        if selectedButton then
+            local bank = root:GetAttribute("mainpage")
+            local key = actionIdentity(effectiveSlot(slot, bank))
+            if layout.mainSlot and key == actionIdentity(effectiveSlot(layout.mainSlot, bank)) then
+                note:SetText("Esta ação já está no botão Principal.")
+                return
+            end
+            for position, value in ipairs(slots) do
+                if actionIdentity(effectiveSlot(value, bank)) == key then
+                    if entry then slots[position], slots[entry] = slots[entry], slot
+                    else table.remove(slots, position); slots[#slots + 1] = slot end
+                    commitAction()
+                    return
+                end
+            end
+            if entry then slots[entry] = slot
+            elseif #slots < maxButtons then slots[#slots + 1] = slot
+            else note:SetText("O conjunto está cheio. Remova uma ação."); return end
+            commitAction()
+            return
+        end
     end
     for i = 1, 12 do
         local index = i
         local item = pickerButton("", 16 + (i - 1) % 3 * 162, -126 - math.floor((i - 1) / 3) * 40, 154, function()
             if InCombatLockdown() then return end
-            local slot = 12 * (barPages[currentBar] - 1) + index
-            if selectedButton == 8 then
-                layout.mainSlot = slot
-                commitAction()
-                return
+            local slot
+            if currentBar then slot = 12 * (barPages[currentBar] - 1) + index
+            else
+                local record = book[(bookPage - 1) * 12 + index]
+                if not record then return end
+                slot = -record.spellID
             end
-            if selectedButton then
-                for position, value in ipairs(slots) do
-                    if value == slot then
-                        if entry then slots[position], slots[entry] = slots[entry], slots[position]
-                        else table.remove(slots, position); slots[#slots + 1] = slot end
-                        commitAction()
-                        return
-                    end
-                end
-                if entry then slots[entry] = slot
-                elseif #slots < maxButtons then slots[#slots + 1] = slot
-                else note:SetText("O conjunto está cheio. Remova uma ação."); return end
-                commitAction()
-                return
-            end
+            if selectedButton then assign(slot); return end
             for position, value in ipairs(slots) do
                 if value == slot then
                     table.remove(slots, position)
@@ -1254,14 +1443,36 @@ local function createEditor()
         selectedButton = index
         entry = index <= arcSize and visibleEntries[visiblePosition] or nil
         currentSlot = index == 8 and layout.mainSlot or (entry and slots[entry])
-        currentBar = currentSlot and barForPage[math.ceil(currentSlot / 12)] or 1
+        book, bookPage = readBook(), 1
+        currentBar = nil
+        if #book == 0 then currentBar = currentSlot and barForPage[math.ceil(currentSlot / 12)] or 1 end
         openPicker()
+    end
+    receiveSpell = function(index)
+        if InCombatLockdown() or (index > arcSize and index ~= 8) or not GetCursorInfo then return false end
+        local kind, position, _, spellID = GetCursorInfo()
+        if kind ~= "spell" then return false end
+        if not spellID and C_SpellBook and Enum then
+            local record = C_SpellBook.GetSpellBookItemInfo(position, Enum.SpellBookSpellBank.Player)
+            spellID = record and record.spellID
+        end
+        for _, record in ipairs(readBook()) do
+            if record.spellID == spellID then
+                editor:Show()
+                showActionPicker(index)
+                ClearCursor()
+                assign(-spellID)
+                return true
+            end
+        end
+        return false
     end
     hidePicker = function()
         picker:Hide()
         grip:SetShown(not InCombatLockdown())
     end
     editor:SetScript("OnShow", function()
+        blocker:Show()
         stopEditing()
         editor:SetScale(math.min(1, UIParent:GetWidth() / 526, UIParent:GetHeight() / 455))
         grip:ClearAllPoints()
@@ -1270,19 +1481,22 @@ local function createEditor()
         load()
     end)
     editor:SetScript("OnHide", function()
+        blocker:Hide()
         picker:Hide()
         grip:StopMovingOrSizing()
         dragX, dragY = nil, nil
         grip:Hide()
     end)
     events.CloseEditor = function() editor:Hide() end
-    events.InvalidateActionPicker = function()
-        if selectedButton and picker:IsShown() then editor:Hide() end
-    end
     SLASH_SPTOUCHHUD1 = "/sphud"
     SlashCmdList.SPTOUCHHUD = function()
         stopEditing()
         editor:SetShown(not editor:IsShown())
+    end
+    SLASH_SPTOUCHHUDTRACE1 = "/sphudtrace"
+    SlashCmdList.SPTOUCHHUDTRACE = function()
+        account.trace = not account.trace
+        print("SPTouchHUD: diagnóstico do addon " .. (account.trace and "ligado" or "desligado"))
     end
     SLASH_SPTOUCHHUDPAD1 = "/sphudpad"
     SlashCmdList.SPTOUCHHUDPAD = function()
@@ -1350,8 +1564,6 @@ events:SetScript("OnEvent", function(_, event, arg)
                 if slotsDirty ~= ticket then return end
                 slotsDirty = nil
                 if InCombatLockdown() then pending = true; return end
-                if stopEditing then stopEditing() end
-                events.InvalidateActionPicker()
                 local largest = compileSlots()
                 if layout.classic then placeClassic(largest) end
                 for _, button in ipairs(buttons) do

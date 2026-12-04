@@ -509,7 +509,10 @@ static CGPoint sp_stick_value(CGPoint offset, CGFloat travel, CGFloat deadzone) 
         if (_analog && !_gameReady) _analogFallback = YES;
         else _requested = YES;
         [self updateConnection];
-        if (_stickTouch == touch) [self updateTouch:touch];
+        if (_stickTouch == touch) {
+            [self updateTouch:touch];
+            sp_touch_trace(@"joystick", @"down", _connected ? @"gamepad axis" : @"WASD", touch, self.superview);
+        }
         break;
     }
 }
@@ -517,10 +520,16 @@ static CGPoint sp_stick_value(CGPoint offset, CGFloat travel, CGFloat deadzone) 
     if (_stickTouch && [touches containsObject:_stickTouch]) [self updateTouch:_stickTouch];
 }
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    if (_stickTouch && [touches containsObject:_stickTouch]) [self cancelInput];
+    if (_stickTouch && [touches containsObject:_stickTouch]) {
+        sp_touch_trace(@"joystick", @"up", @"neutral", _stickTouch, self.superview);
+        [self cancelInput];
+    }
 }
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    if (_stickTouch && [touches containsObject:_stickTouch]) [self cancelInput];
+    if (_stickTouch && [touches containsObject:_stickTouch]) {
+        sp_touch_trace(@"joystick", @"cancel", @"neutral", _stickTouch, self.superview);
+        [self cancelInput];
+    }
 }
 
 - (void)beginMove:(UITouch *)touch {

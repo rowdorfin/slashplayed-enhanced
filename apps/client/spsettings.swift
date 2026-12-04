@@ -543,8 +543,12 @@ struct SettingsView: View {
                     settings.reload()
                 })) {
                     Text("Botões 1–0 (T008-B)").tag(0)
-                    Text("HUD 5.0 (addon SPTouchHUD)").tag(1)
+                    Text("HUD 6.0 (addon SPTouchHUD)").tag(1)
                 }
+                Toggle("Diagnóstico de toque", isOn: Binding(get: { UserDefaults.standard.bool(forKey: "sp_touch_trace") }, set: {
+                    UserDefaults.standard.set($0, forKey: "sp_touch_trace")
+                    settings.reload()
+                }))
                 Picker("Lado dos controles", selection: Binding(get: { settings.now.touchLeftHanded }, set: {
                     UserDefaults.standard.set($0, forKey: touchLeftHandedKey)
                     settings.reload()
@@ -576,7 +580,7 @@ struct SettingsView: View {
             } header: {
                 Text("On-screen controls")
             } footer: {
-                Text("O HUD 5.0 carrega ao iniciar Forever. No jogo, a engrenagem do HUD abre o editor. O menu ··· abre as opções de toque.")
+                Text("O HUD 6.0 carrega ao iniciar Forever. No jogo, Editar abre a seleção de habilidades. O menu ··· abre as opções de toque.")
             }
             Section {
                 LabeledContent("Click With") {
@@ -853,7 +857,7 @@ struct SettingsView: View {
         } footer: {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Drag the stick to move your character. Hold the ↔ handle for two seconds until its border fills, then drag to reposition. Lift to lock it again.")
-                Text("Por padrão, o joystick envia WASD, inclusive nas diagonais. O modo analógico requer suporte a controle no jogo. No HUD 5.0, o modo experimental acrescenta câmera e A, LB, RB e X. Atribua os botões nas configurações do Forever.")
+                Text("Por padrão, o joystick envia WASD, inclusive nas diagonais. O modo analógico requer suporte a controle no jogo. No HUD 6.0, o modo experimental acrescenta câmera e LB, RB e X. Atribua os botões nas configurações do Forever.")
             }
         }
     }

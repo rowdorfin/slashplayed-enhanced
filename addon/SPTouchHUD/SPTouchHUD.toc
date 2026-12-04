@@ -1,7 +1,7 @@
 ## Interface: 16001
 ## Title: SPTouchHUD
-## Version: 5.0
+## Version: 6.0
 ## Notes: Touch controls for your existing action slots
 ## SavedVariables: SPTouchHUDDB
-## SavedVariablesPerCharacter: SPTouchHUDCharDB
+## SavedVariablesPerCharacter: SPTouchHUDCharDB, SPTouchHUDProfiles
 SPTouchHUD.lua

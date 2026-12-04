@@ -715,8 +715,12 @@ static void sp_watch_mouse(GCMouse *m) {
 // (right click). A pending press can be cancelled without clicking.
 
 // A real finger: not a pointer's touch, a pencil, or an iPhone's AssistiveTouch left click (sp_raw:).
+static BOOL sp_assistive_contact(UITouch *t) {
+    return sp_assistive_mouse() && t.majorRadiusTolerance == 0 && GCMouse.mice.count > 0;
+}
+
 static BOOL sp_finger(UITouch *t) {
-    return t.type == UITouchTypeDirect && !(sp_assistive_mouse() && t.majorRadiusTolerance == 0);
+    return t.type == UITouchTypeDirect && !sp_assistive_contact(t);
 }
 
 static double sp_chord_window(void) {
@@ -792,10 +796,20 @@ static CGRect sp_hud_band(CGRect lane, CGRect game, CGFloat top, CGFloat bottom)
 
 static BOOL sp_physical_touch(UITouch *touch) {
     return touch.type == UITouchTypeIndirectPointer ||
-           (touch.type == UITouchTypeDirect && sp_assistive_mouse() && touch.majorRadiusTolerance == 0);
+           (touch.type == UITouchTypeDirect && sp_assistive_contact(touch));
 }
 
 #include "spthumb.m"
+// Only ownership transitions are recorded. Coordinates are points relative to the game content.
+static void sp_touch_trace(NSString *owner, NSString *phase, NSString *forwarded, UITouch *touch, UIView *view) {
+    static NSUInteger count;
+    if (count >= 250 || ![NSUserDefaults.standardUserDefaults boolForKey:@"sp_touch_trace"]) return;
+    CGPoint raw = [touch locationInView:view], guest = sp_from_uikit(raw);
+    count++;
+    sp_stub_log([NSString stringWithFormat:@"touch[%lu] %@ %@ ui=%.1f,%.1f guest=%.1f,%.1f route=%@",
+        (unsigned long)count, owner, phase, raw.x, raw.y, guest.x, guest.y, forwarded].UTF8String);
+}
+
 #include "spjoystick.m"
 #include "spkeys.m"
 #include "sptouchchat.m"
@@ -809,6 +823,7 @@ static BOOL sp_physical_touch(UITouch *touch) {
 - (void)sp_touch_zoom:(CGFloat)steps;
 - (void)sp_toggle_autorun;
 - (void)sp_chord_resolve:(BOOL)secondary;
+- (void)sp_interface_drag:(CGPoint)p;
 - (void)sp_buttons:(UIEventButtonMask)mask at:(CGPoint)p;
 @end
 #endif
@@ -828,6 +843,8 @@ static BOOL sp_physical_touch(UITouch *touch) {
     SPJoystick *_joystick;
     SPGamepadCamera *_gamepadCamera;
     NSMapTable<UITouch *, NSValue *> *_hudTaps;
+    UITouch *_interfaceDrag;
+    CGRect _touchGameRect;
     SPKeyboardButton *_autorun;
     NSArray<SPKeyboardButton *> *_keyboardButtons;
     UIButton *_overlayMenu;
@@ -984,10 +1001,12 @@ static BOOL sp_physical_touch(UITouch *touch) {
     BOOL hud = sp_touch_hud();
     [_overlayMenu setTitle:_editingControls ? @"✓" : @"···" forState:UIControlStateNormal];
     __weak SPInputView *weak = self;
-    UIAction *visibility = [UIAction actionWithTitle:_overlayHidden ? @"Mostrar controles" : @"Esconder controles"
+    UIAction *visibility = [UIAction actionWithTitle:hud ? (_overlayHidden ? @"Voltar ao jogo" : @"Usar interface e arrastar") : (_overlayHidden ? @"Mostrar controles" : @"Esconder controles")
                                          image:nil identifier:nil handler:^(__kindof UIAction *action) {
         SPInputView *view = weak;
         if (!view) return;
+        if (view->_touches.count) [view touchesCancelled:[NSSet setWithArray:view->_touches] withEvent:nil];
+        [view->_hudTaps removeAllObjects];
         view->_overlayHidden = !view->_overlayHidden;
         view->_editingControls = NO;
         [view sp_refresh_overlay_menu];
@@ -1047,6 +1066,12 @@ static BOOL sp_physical_touch(UITouch *touch) {
     [self sp_update_touch_controls];
     if (!_touchEnabled) return;
     CGRect game = sp_game_rect();
+    if (!CGRectEqualToRect(game, _touchGameRect)) {
+        [_hudTaps removeAllObjects];
+        if (_touches.count && sp_finger(_touches.firstObject))
+            [self touchesCancelled:[NSSet setWithArray:_touches] withEvent:nil];
+        _touchGameRect = game;
+    }
     CGRect safe = CGRectIntersection(UIEdgeInsetsInsetRect(self.bounds, self.safeAreaInsets), game);
     BOOL hud = sp_touch_hud();
     if (_joystick.compactHUD != hud) [self sp_refresh_overlay_menu];
@@ -1104,8 +1129,8 @@ static BOOL sp_physical_touch(UITouch *touch) {
         CGRect buttonArea = area;
         NSUInteger index = [modifiers indexOfObject:button.name];
         BOOL jumpButton = [button.name isEqualToString:@"space"];
-        button.gamepadElement = experimental && (jumpButton || index != NSNotFound)
-            ? gamepadButtons[jumpButton ? 0 : index + 1] : nil;
+        button.gamepadElement = experimental && index != NSNotFound
+            ? gamepadButtons[index + 1] : nil;
         if (hud && !_overlayHidden) {
             if (jumpButton) {
                 buttonArea = jump;
@@ -1413,6 +1438,7 @@ static BOOL sp_physical_touch(UITouch *touch) {
         }
         // A chord starts with a finger that's the only touch, and takes fingers until it's resolved.
         if (sp_finger(t) && ((_chord.count && !_chordClosed) || _touches.count == 1)) {
+            sp_touch_trace(@"guest", @"down", @"pending mouse", t, self);
             [_chord addObject:t];
             [_chord_at setObject:[NSValue valueWithCGPoint:[t locationInView:self]] forKey:t];
             if (_chord.count == 1) {
@@ -1429,7 +1455,7 @@ static BOOL sp_physical_touch(UITouch *touch) {
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 450 * NSEC_PER_MSEC),
                                dispatch_get_main_queue(), ^{
                     SPInputView *me = weak;
-                    if (me && me->_chord_gen == gen && me->_chord.count == 1)
+                    if (me && !(me->_overlayHidden && sp_touch_hud()) && me->_chord_gen == gen && me->_chord.count == 1)
                         [me sp_chord_resolve:YES];
                 });
             }
@@ -1484,6 +1510,16 @@ static void sp_hud_move_event(CGPoint position) {
     }
 }
 
+- (void)sp_interface_drag:(CGPoint)p {
+    SPEvent *motion = sp_event(SPLeftMouseDragged);
+    motion->deltaX = p.x - sp_pointer.x;
+    motion->deltaY = sp_pointer.y - p.y;
+    sp_pointer = sp_mouse = motion->location = p;
+    motion->touchButtons = sp_mouse_buttons;
+    motion->touchTransition = YES;
+    sp_post(motion);
+}
+
 // The chord's fingers press their button: down where the lead landed, then a drag to where it is now, so
 // a press that moved in the window still starts where it began.
 - (void)sp_chord_resolve:(BOOL)secondary {
@@ -1498,6 +1534,7 @@ static void sp_hud_move_event(CGPoint position) {
         if (right ? x > lx : x < lx) lead = t;
         [_finger_button setObject:@(button) forKey:t];
     }
+    sp_touch_trace(@"guest", @"resolve", secondary ? @"right mouse" : @"mouse chord", lead, self);
     CGPoint at = sp_from_uikit([_chord_at objectForKey:lead].CGPointValue);
     [_chord removeAllObjects];
     [_chord_at removeAllObjects];
@@ -1507,9 +1544,18 @@ static void sp_hud_move_event(CGPoint position) {
     if (logged++ < 20)
         sp_stub_log([NSString stringWithFormat:@"input: %lu-finger chord, button %lu, %s finger",
                      (unsigned long)n, (unsigned long)button, n == 1 ? "only" : right ? "right" : "left"].UTF8String);
-    [self sp_buttons:[self sp_mask:nil touches:nil] at:at];
+    if (sp_touch_hud() && n == 1 && !_mask && !sp_mouse_buttons) {
+        sp_pointer = sp_mouse = at;
+        _mask = button;
+        sp_hud_move_event(at);
+        sp_mouse_button_at(secondary ? 1 : 0, YES, at, YES);
+        if (!secondary && _overlayHidden) _interfaceDrag = lead;
+    } else {
+        [self sp_buttons:[self sp_mask:nil touches:nil] at:at];
+    }
     CGPoint now = [self sp_location:lead];
-    if (now.x != sp_pointer.x || now.y != sp_pointer.y) sp_mouse_moved_to(now, sp_motion_type(), NO);
+    if (_interfaceDrag) [self sp_interface_drag:now];
+    else if (now.x != sp_pointer.x || now.y != sp_pointer.y) sp_mouse_moved_to(now, sp_motion_type(), NO);
 }
 #endif
 
@@ -1536,7 +1582,7 @@ static void sp_hud_move_event(CGPoint position) {
 // left click's finger-type touch also moves with the mouse. That click is synthesized and reports its
 // radius with no tolerance; a finger's always has some (iPhone 16 Pro: a click 43.7±0, a finger 12.1±6.1).
 - (BOOL)sp_raw:(UITouch *)t {
-    return t.type == UITouchTypeIndirectPointer || (sp_assistive_mouse() && t.majorRadiusTolerance == 0);
+    return t.type == UITouchTypeIndirectPointer || sp_assistive_contact(t);
 }
 
 // The first touch ending hands the mouse to the next one where it is, without moving it there.
@@ -1562,11 +1608,15 @@ static void sp_hud_move_event(CGPoint position) {
 #endif
     if (!_touches.count || ![touches intersectsSet:[NSSet setWithArray:_touches]]) return;
 #if !TARGET_OS_VISION
+    if (_interfaceDrag && [touches containsObject:_interfaceDrag]) {
+        [self sp_interface_drag:[self sp_location:_interfaceDrag]];
+        return;
+    }
     if (_chord.count == 1 && [touches containsObject:_chord.firstObject]) {
         UITouch *finger = _chord.firstObject;
         CGPoint start = [_chord_at objectForKey:finger].CGPointValue, now = [finger locationInView:self];
         if (hypot(now.x - start.x, now.y - start.y) >= 8) {
-            [self sp_chord_resolve:YES];
+            [self sp_chord_resolve:!(_overlayHidden && sp_touch_hud())];
             return;
         }
     }
@@ -1584,6 +1634,25 @@ static void sp_hud_move_event(CGPoint position) {
     [self sp_validate_hud_taps:touches click:YES];
     touches = [self sp_active_game_touches:touches];
     if (!touches.count) return;
+    if (_interfaceDrag && [touches containsObject:_interfaceDrag]) {
+        CGPoint end = [self sp_location:_interfaceDrag];
+        sp_mouse_button_at(0, NO, end, YES);
+        _interfaceDrag = nil;
+        _mask = 0;
+        [self sp_remove:touches];
+        return;
+    }
+    if (sp_touch_hud() && !_mask && _chord.count == 1 && [touches containsObject:_chord.firstObject]) {
+        UITouch *finger = _chord.firstObject;
+        CGPoint p = [self sp_location:finger];
+        CGPoint start = [_chord_at objectForKey:finger].CGPointValue, end = [finger locationInView:self];
+        [self sp_remove:touches];
+        if (hypot(end.x - start.x, end.y - start.y) < 8) {
+            sp_touch_trace(@"guest", @"up", @"absolute mouse click", finger, self);
+            [self sp_hud_tap:p];
+        }
+        return;
+    }
     // A finger lifting in the window resolves the chord first, so a quick tap is a click.
     if ([touches intersectsSet:[NSSet setWithArray:_chord]]) [self sp_chord_resolve:NO];
 #endif
@@ -1596,7 +1665,15 @@ static void sp_hud_move_event(CGPoint position) {
 // reports their ups): locking the pointer may cancel the touch mid-mouselook.
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
 #if !TARGET_OS_VISION
-    for (UITouch *touch in touches) [_hudTaps removeObjectForKey:touch];
+    if (_interfaceDrag && [touches containsObject:_interfaceDrag]) {
+        sp_mouse_button_at(0, NO, CGPointMake(-1, -1), YES);
+        _interfaceDrag = nil;
+        _mask = 0;
+    }
+    for (UITouch *touch in touches) {
+        sp_touch_trace(@"guest", @"cancel", @"release mouse", touch, self);
+        [_hudTaps removeObjectForKey:touch];
+    }
     touches = [self sp_active_game_touches:touches];
     if (!touches.count) return;
 #endif
