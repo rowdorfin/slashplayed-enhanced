@@ -1,0 +1,41 @@
+import Foundation
+import Metal
+
+// This smoke test uses synthetic data only and is independent of the game.
+guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
+    fputs("Metal device or command queue unavailable\n", stderr)
+    exit(1)
+}
+let width = 64, height = 64, bytesPerRow = width * 4
+let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm,
+    width: width, height: height, mipmapped: false)
+descriptor.usage = [.shaderRead, .renderTarget]
+descriptor.storageMode = .shared
+guard let texture = device.makeTexture(descriptor: descriptor),
+      let staging = device.makeBuffer(length: bytesPerRow * height, options: .storageModeShared),
+      let command = queue.makeCommandBuffer(), let blit = command.makeBlitCommandEncoder() else {
+    fputs("Metal resource allocation failed\n", stderr)
+    exit(1)
+}
+let pixels = staging.contents().bindMemory(to: UInt8.self, capacity: bytesPerRow * height)
+for index in 0..<(bytesPerRow * height) { pixels[index] = UInt8(index % 251) }
+blit.copy(from: staging, sourceOffset: 0, sourceBytesPerRow: bytesPerRow,
+          sourceBytesPerImage: bytesPerRow * height, sourceSize: MTLSize(width: width, height: height, depth: 1),
+          to: texture, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
+blit.endEncoding()
+command.commit()
+command.waitUntilCompleted()
+guard command.status == .completed else {
+    fputs("Metal upload failed: \(String(describing: command.error))\n", stderr)
+    exit(1)
+}
+var output = [UInt8](repeating: 0, count: bytesPerRow * height)
+output.withUnsafeMutableBytes { bytes in
+    texture.getBytes(bytes.baseAddress!, bytesPerRow: bytesPerRow,
+                     from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
+}
+guard output.enumerated().allSatisfy({ $0.element == UInt8($0.offset % 251) }) else {
+    fputs("texture readback mismatch\n", stderr)
+    exit(1)
+}
+print("Metal synthetic staging upload and readback passed on \(device.name)")
