@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 from adapters import PyMobileDevice3Adapter, UnavailableError
 from sessions import collect_session
+from offline import compare_configs, diagnostic, ingest
 
 
 def read_object(path):
@@ -70,6 +71,14 @@ def main():
     diff = commands.add_parser("compare", help="compare two JSON session objects")
     diff.add_argument("before")
     diff.add_argument("after")
+    configs = commands.add_parser("compare-configs", help="compare two session configurations and metrics")
+    configs.add_argument("before")
+    configs.add_argument("after")
+    ingest_cmd = commands.add_parser("ingest", help="copy a manifest-bearing directory into a new session")
+    ingest_cmd.add_argument("directory")
+    ingest_cmd.add_argument("--root", default=".")
+    report = commands.add_parser("diagnostic", help="summarize an IPS JSON report")
+    report.add_argument("report")
     args = parser.parse_args()
     try:
         if args.command == "identify-mock":
@@ -97,10 +106,16 @@ def main():
                 subprocess.run(command, check=True)
             result = {"command": command, "mode": "executed" if args.execute else "dry-run",
                       "hardware_validation": "not validated"}
+        elif args.command == "compare-configs":
+            result = compare_configs(args.before, args.after)
+        elif args.command == "ingest":
+            result = ingest(args.directory, args.root)
+        elif args.command == "diagnostic":
+            result = diagnostic(args.report)
         else:
             result = compare(read_object(args.before), read_object(args.after))
         print(json.dumps(result, indent=2, ensure_ascii=False))
-    except (OSError, ValueError, UnavailableError) as error:
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError, UnavailableError) as error:
         parser.exit(2, f"error: {error}\n")
 
 

@@ -1,0 +1,2 @@
+{"synthetic": true}
+{"exception": {"type": "EXC_BAD_ACCESS"}, "termination": {"reason": "synthetic reason"}}
