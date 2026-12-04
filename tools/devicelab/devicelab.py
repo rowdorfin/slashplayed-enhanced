@@ -5,6 +5,7 @@ import asyncio
 import json
 from pathlib import Path
 from adapters import PyMobileDevice3Adapter, UnavailableError
+from sessions import collect_session
 
 
 def read_object(path):
@@ -49,6 +50,14 @@ def main():
     commands.add_parser("list-devices", help="list devices using pymobiledevice3")
     real_identity = commands.add_parser("identify", help="identify a device using pymobiledevice3")
     real_identity.add_argument("identifier")
+    services = commands.add_parser("services", help="probe device services")
+    services.add_argument("identifier")
+    collect = commands.add_parser("collect", help="collect diagnostics into a new session")
+    collect.add_argument("identifier")
+    collect.add_argument("commit")
+    collect.add_argument("session")
+    collect.add_argument("--root", default=".")
+    collect.add_argument("--seconds", type=int, default=5)
     diff = commands.add_parser("compare", help="compare two JSON session objects")
     diff.add_argument("before")
     diff.add_argument("after")
@@ -63,6 +72,13 @@ def main():
         elif args.command == "identify":
             result = {"device": asyncio.run(PyMobileDevice3Adapter().identify(args.identifier)),
                       "hardware_validation": "not validated"}
+        elif args.command == "services":
+            result = {"services": asyncio.run(PyMobileDevice3Adapter().check_services(args.identifier)),
+                      "hardware_validation": "not validated"}
+        elif args.command == "collect":
+            path = asyncio.run(collect_session(PyMobileDevice3Adapter(), args.root, args.identifier,
+                                               args.commit, args.session, args.seconds))
+            result = {"session": str(path), "hardware_validation": "not validated"}
         else:
             result = compare(read_object(args.before), read_object(args.after))
         print(json.dumps(result, indent=2, ensure_ascii=False))

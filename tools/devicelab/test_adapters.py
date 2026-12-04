@@ -1,5 +1,7 @@
 import asyncio
 import unittest
+import tempfile
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -30,6 +32,25 @@ class AdapterTests(unittest.TestCase):
             self.assertEqual(asyncio.run(adapter.identify("id")),
                              {"identifier": "id", "model": "iPad14,1", "ios_version": "18.0"})
             lockdown.create_using_usbmux.assert_awaited_once_with(serial="id", autopair=False)
+
+    def test_collection_uses_non_destructive_pulls(self):
+        pulls = []
+        class Context:
+            def __init__(self, *args): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): pass
+            async def syslog(self):
+                yield SimpleNamespace(message="synthetic")
+            async def pull(self, out, **kwargs): pulls.append((out, kwargs))
+        lockdown = SimpleNamespace(create_using_usbmux=AsyncMock(return_value=Context()))
+        modules = {"pymobiledevice3.lockdown": lockdown,
+                   "pymobiledevice3.services.os_trace": SimpleNamespace(OsTraceService=Context),
+                   "pymobiledevice3.services.crash_reports": SimpleNamespace(CrashReportsManager=Context)}
+        with tempfile.TemporaryDirectory() as directory, patch("adapters.importlib.import_module", side_effect=modules.get):
+            asyncio.run(PyMobileDevice3Adapter().collect("id", Path(directory), 1))
+            self.assertEqual((Path(directory) / "syslog.txt").read_text(), "synthetic\n")
+            self.assertEqual(len(pulls), 2)
+            self.assertTrue(all(not options["erase"] for _, options in pulls))
 
 
 if __name__ == "__main__":
