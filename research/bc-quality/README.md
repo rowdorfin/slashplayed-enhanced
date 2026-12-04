@@ -88,8 +88,10 @@ BC1→ASTC que já existe.
 
 ### BC1 demotion (64×64, 1 nível, host)
 
-`bytes` é o total da imagem; BC2/BC3 = 4096 B (8 bpp), demover = 2048 B
-(4 bpp), ABGR4 = 8192 B (16 bpp). O demote já inclui o conserto por bloco.
+`bytes` é o total da imagem; BC2/BC3 nativo = 4096 B (8 bpp), demover = 2048 B
+(4 bpp), ABGR4 = 8192 B (16 bpp). No A16, porém, BC2/BC3 não são amostrados
+nativamente: o fallback atual os decodifica para RGBA8 (32 bpp), que é a
+baseline de memória real. O demote já inclui o conserto por bloco.
 
 ```text
 kind  fixture    format        bpp  bytes   RGBref  SSIMref  alfaMax  RGBorig SSIMorig  status

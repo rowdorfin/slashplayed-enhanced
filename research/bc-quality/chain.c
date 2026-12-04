@@ -309,6 +309,8 @@ int main(void) {
     handmade();
     partialRect();
     throughput();
-    puts("final bytes: ASTC 4x4 = 16 B per 4x4 block = 8 bpp; BC2/BC3 = 16 B = 8 bpp");
+    puts("baseline A16 RGBA8 = 64 B per 4x4 block = 32 bpp");
+    puts("chain ASTC 4x4 = 16 B per 4x4 block = 8 bpp => 4:1 against RGBA8");
+    puts("BC1 compacto also ends at 8 bpp; chain equals it, does not beat it");
     return 0;
 }

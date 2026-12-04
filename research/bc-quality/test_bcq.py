@@ -148,6 +148,21 @@ class BC23Tests(unittest.TestCase):
             self.assertEqual(fixed[i:i + 3], reference[i:i + 3])
             self.assertEqual(fixed[i + 3], 255)
 
+    def test_demote_path_handles_both_problematic_endpoints(self):
+        cases = [
+            (0x001F, 0xF800),  # c0 < c1
+            (0x1234, 0x1234),  # c0 == c1
+        ]
+        for c0, c1 in cases:
+            colour = self._handmade_colour(c0, c1, [0, 1, 2, 3] * 4)
+            block = bytes([0xFF] * 8) + colour  # BC2 opaque
+            reference = bcq.decode_bc2_image(block, 4, 4)
+            demoted = bcq.demote_blocks(block, 2, reference, 4, 4)
+            decoded = bcq.decode_image(demoted, 4, 4)
+            for i in range(0, 64, 4):
+                self.assertEqual(decoded[i:i + 3], reference[i:i + 3])
+                self.assertEqual(decoded[i + 3], 255)
+
     def test_opaque_demotion_is_byte_exact(self):
         rgba = bcq.fixtures(64)["gradient"]
         self.assertEqual(bcq.alpha_class(rgba), "opaque")

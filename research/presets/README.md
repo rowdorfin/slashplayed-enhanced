@@ -86,7 +86,12 @@ sem valor verificado para este preset ficam "manter" — não são chutadas.
 | `RAIDsettingsEnabled` | manter | sem valor verificado |
 | `useHighResTextures` | manter | sem valor verificado |
 
-Memória teórica: 0,75 reduz cada alvo de tela para 56,25% (12,09 → 6,80 MiB);
+O `RenderScale` do Balanceado é **0,85**, da própria coluna Balanceado em
+`spgraphics.h:146` (é o valor que o estado atual do arquivo já usa). O 0,75 é
+da coluna **Performance**, não do Balanceado; usá-lo misturaria dois presets.
+As demais CVars vêm da coluna Balanceado, como a tabela indica.
+
+Memória teórica: 0,85 reduz cada alvo de tela para 72,25% (12,09 → 8,74 MiB);
 textura em 1 (em vez de 0) aumenta a memória de textura, então o saldo só o
 aparelho mostra. Não prometer ganho líquido.
 
