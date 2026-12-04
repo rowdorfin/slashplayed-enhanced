@@ -129,6 +129,17 @@ def decode_block(block: bytes) -> list[tuple[int, int, int, int]]:
     return [entries[(bits >> (2 * i)) & 3] for i in range(16)]
 
 
+def decode_block_four_color(block: bytes) -> list[tuple[int, int, int, int]]:
+    """Decode a BC2/BC3 colour half, which is always four-colour."""
+    if len(block) != 8:
+        raise ValueError("a BC1 colour block is 8 bytes")
+    c0 = block[0] | block[1] << 8
+    c1 = block[2] | block[3] << 8
+    bits = block[4] | block[5] << 8 | block[6] << 16 | block[7] << 24
+    entries = palette(c0, c1, False)
+    return [entries[(bits >> (2 * i)) & 3] for i in range(16)]
+
+
 def encode_image(rgba: bytes | bytearray, width: int, height: int) -> bytes:
     if len(rgba) != width * height * 4:
         raise ValueError("RGBA buffer does not match the dimensions")
@@ -197,7 +208,9 @@ def encode_bc2_block(texels: list[tuple[int, int, int, int]]) -> bytes:
     packed = bytearray(8)
     for i, value in enumerate(nibbles):
         packed[i // 2] |= value << (4 * (i % 2))
-    return rgb + bytes(packed)
+    # BC2/BC3 store alpha first and the BC1 colour half second; see
+    # SPBCDecodeBlock in spbcdecode.c (colour at block + 8).
+    return bytes(packed) + rgb
 
 
 def decode_bc2_alpha(block: bytes) -> list[int]:
@@ -205,7 +218,7 @@ def decode_bc2_alpha(block: bytes) -> list[int]:
         raise ValueError("a BC2 block is 16 bytes")
     values = []
     for i in range(16):
-        nibble = (block[8 + i // 2] >> (4 * (i % 2))) & 15
+        nibble = (block[i // 2] >> (4 * (i % 2))) & 15
         values.append(nibble * 17)  # UNORM4 expansion, as the hardware does
     return values
 
@@ -235,15 +248,15 @@ def encode_bc3_block(texels: list[tuple[int, int, int, int]]) -> bytes:
     packed = bytearray(6)
     for i in range(6):
         packed[i] = (bits >> (8 * i)) & 0xFF
-    return rgb + bytes([a0, a1]) + bytes(packed)
+    return bytes([a0, a1]) + bytes(packed) + rgb
 
 
 def decode_bc3_alpha(block: bytes) -> list[int]:
     if len(block) != 16:
         raise ValueError("a BC3 block is 16 bytes")
-    a0, a1 = block[8], block[9]
+    a0, a1 = block[0], block[1]
     entries = _bc3_alpha_palette(a0, a1)
-    bits = int.from_bytes(block[10:16], "little")
+    bits = int.from_bytes(block[2:8], "little")
     return [entries[(bits >> (3 * i)) & 7] for i in range(16)]
 
 
@@ -281,7 +294,7 @@ def _decode_bc23_image(data: bytes, width: int, height: int, alpha_codec) -> byt
         for bx in range(blocks_x):
             offset = (by * blocks_x + bx) * 16
             block = data[offset:offset + 16]
-            texels = decode_block(block[:8])
+            texels = decode_block_four_color(block[8:16])
             alpha = alpha_codec(block)
             for y in range(4):
                 py = by * 4 + y
@@ -497,19 +510,42 @@ def evaluate(size: int = SIZE) -> list[dict[str, object]]:
     return rows
 
 
+def fix_bc1_color_block(block: bytes) -> bytes:
+    """Make a BC2/BC3 four-colour half decode identically as a BC1 block.
+
+    BC2/BC3 always decode their colour half in four-colour mode, even when
+    c0 <= c1.  BC1 treats c0 <= c1 as three-colour/punch-through, so a raw
+    byte copy would change the palette and make index 3 transparent.  For
+    c0 < c1, swap the endpoints and remap 0<->1 and 2<->3 (XOR one in every
+    two-bit field).  For c0 == c1, every index maps to colour 0 so index 3 is
+    never selected.  c0 > c1 is already four-colour and is copied as is.
+    """
+    if len(block) != 8:
+        raise ValueError("a BC1 colour block is 8 bytes")
+    c0 = block[0] | block[1] << 8
+    c1 = block[2] | block[3] << 8
+    if c0 < c1:
+        indices = int.from_bytes(block[4:8], "little") ^ 0x55555555
+        return bytes([block[2], block[3], block[0], block[1]]) + indices.to_bytes(4, "little")
+    if c0 == c1:
+        return block[:4] + b"\x00\x00\x00\x00"
+    return block
+
+
 def demote_blocks(blocks: bytes, kind: int, rgba: bytes | bytearray,
                   width: int, height: int) -> bytes:
     """BC2/BC3 -> BC1 (4 bpp).
 
-    Opaque textures reuse the BC1 colour half byte for byte.  Binary alpha
-    needs BC1 punch-through, so those blocks are re-encoded; graded alpha is
-    not eligible at all (the caller still gets the forced result for the
-    rejection table).
+    Opaque textures reuse the BC1 colour half at bytes 8..15 and apply the
+    per-block fix above.  Binary alpha needs BC1 punch-through, so those
+    blocks are re-encoded; graded alpha is not eligible at all (the caller
+    still gets the forced result for the rejection table).
     """
     if kind not in (2, 3):
         raise ValueError("only BC2 and BC3 have an alpha half")
     if alpha_class(rgba) == "opaque":
-        return b"".join(blocks[i:i + 8] for i in range(0, len(blocks), 16))
+        return b"".join(fix_bc1_color_block(blocks[i + 8:i + 16])
+                        for i in range(0, len(blocks), 16))
     return encode_image(rgba, width, height)
 
 
@@ -522,7 +558,8 @@ def evaluate_bc23(size: int = SIZE) -> list[dict[str, object]]:
     38.68 dB), so the operative gate for a demotion that reuses BC1 colour is
     no-regression against the BC2/BC3 reference in the original-image domain
     (RGB >= ref - 0.5 dB, SSIM >= ref - 0.005) plus the same alpha limit.
-    The 0.5 dB / 0.005 tolerance is a proposal of this study.
+    The 0.5 dB / 0.005 tolerance is a proposal of this study.  Opaque
+    demotion applies the per-block c0/c1 fix in fix_bc1_color_block.
     """
     images = fixtures(size)
     rows: list[dict[str, object]] = []
@@ -552,7 +589,7 @@ def evaluate_bc23(size: int = SIZE) -> list[dict[str, object]]:
             elif not alpha_ok:
                 status, reason = "rejected", "alpha above gate"
             elif classified == "opaque":
-                status, reason = "approved", "exact RGB/alpha"
+                status, reason = "approved (fix)", "exact RGB/alpha"
             elif no_regression:
                 status, reason = "approved", "binary alpha"
             else:
@@ -628,7 +665,7 @@ def format_bc23_table(rows: list[dict[str, object]]) -> str:
     header = (
         f"{'kind':<5} {'fixture':<10} {'format':<12} {'bpp':>4} {'bytes':>6} "
         f"{'RGBref':>8} {'SSIMref':>8} {'alfaMax':>8} {'RGBorig':>8} {'SSIMorig':>8} "
-        f"{'status':>9} {'reason':<18}"
+        f"{'status':>14} {'reason':<18}"
     )
     lines = [header, "-" * len(header)]
     for row in rows:
@@ -640,7 +677,7 @@ def format_bc23_table(rows: list[dict[str, object]]) -> str:
             f"BC{row['kind']:<3} {row['fixture']:<10} {row['format']:<12} "
             f"{row['bpp']:>4} {row['bytes']:>6} {row['rgb_ref']:>8.2f} "
             f"{row['ssim_ref']:>8.3f} {row['alpha_max']:>8} {original_text} {ssim_text} "
-            f"{row['status']:>9} {row['reason']:<18}"
+            f"{row['status']:>14} {row['reason']:<18}"
         )
     return "\n".join(lines)
 

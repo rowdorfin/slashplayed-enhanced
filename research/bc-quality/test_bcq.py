@@ -101,12 +101,52 @@ class BC23Tests(unittest.TestCase):
         rgba = bcq.fixtures(32)["gradient"]
         bc2 = bcq.encode_bc2_image(rgba, 32, 32)
         bc3 = bcq.encode_bc3_image(rgba, 32, 32)
-        colour = b"".join(bc2[i:i + 8] for i in range(0, len(bc2), 16))
-        self.assertEqual(colour, b"".join(bc3[i:i + 8] for i in range(0, len(bc3), 16)))
+        colour = b"".join(bc2[i + 8:i + 16] for i in range(0, len(bc2), 16))
+        self.assertEqual(colour, b"".join(bc3[i + 8:i + 16] for i in range(0, len(bc3), 16)))
         expected = bcq.decode_image(colour, 32, 32)
         for image in (bcq.decode_bc2_image(bc2, 32, 32), bcq.decode_bc3_image(bc3, 32, 32)):
             for i in range(0, len(expected), 4):
                 self.assertEqual(image[i:i + 3], expected[i:i + 3])
+
+    @staticmethod
+    def _handmade_colour(c0, c1, indices):
+        bits = 0
+        for i, index in enumerate(indices):
+            bits |= index << (2 * i)
+        return bytes([c0 & 0xFF, c0 >> 8, c1 & 0xFF, c1 >> 8]) + bits.to_bytes(4, "little")
+
+    def test_c0_below_c1_needs_the_per_block_fix(self):
+        c0, c1 = 0x001F, 0xF800  # c0 < c1: BC1 would choose three-colour mode
+        colour = self._handmade_colour(c0, c1, [0, 1, 2, 3] * 4)
+        block = bytes([0xFF] * 8) + colour  # BC2 alpha = 255 for every texel
+        reference = bcq.decode_bc2_image(block, 4, 4)
+        raw = bcq.decode_image(colour, 4, 4)
+        fixed = bcq.decode_image(bcq.fix_bc1_color_block(colour), 4, 4)
+        self.assertNotEqual([tuple(raw[i:i + 3]) for i in range(0, 64, 4)],
+                            [tuple(reference[i:i + 3]) for i in range(0, 64, 4)])
+        for i in range(0, 64, 4):
+            self.assertEqual(fixed[i:i + 3], reference[i:i + 3])
+            self.assertEqual(fixed[i + 3], 255)
+
+    def test_c0_equals_c1_needs_the_per_block_fix(self):
+        colour = self._handmade_colour(0x1234, 0x1234, [0, 1, 2, 3] * 4)
+        block = bytes([0xFF] * 8) + colour
+        reference = bcq.decode_bc2_image(block, 4, 4)
+        raw = bcq.decode_image(colour, 4, 4)
+        fixed = bcq.decode_image(bcq.fix_bc1_color_block(colour), 4, 4)
+        self.assertEqual(raw[15], 0)  # texel 3 has index 3: transparent in BC1 punch-through
+        for i in range(0, 64, 4):
+            self.assertEqual(fixed[i:i + 3], reference[i:i + 3])
+            self.assertEqual(fixed[i + 3], 255)
+
+    def test_bc3_uses_the_same_colour_half_fix(self):
+        colour = self._handmade_colour(0x001F, 0xF800, [0, 1, 2, 3] * 4)
+        block = bytes([255, 255, 0, 0, 0, 0, 0, 0]) + colour  # a0 == a1 == 255
+        reference = bcq.decode_bc3_image(block, 4, 4)
+        fixed = bcq.decode_image(bcq.fix_bc1_color_block(colour), 4, 4)
+        for i in range(0, 64, 4):
+            self.assertEqual(fixed[i:i + 3], reference[i:i + 3])
+            self.assertEqual(fixed[i + 3], 255)
 
     def test_opaque_demotion_is_byte_exact(self):
         rgba = bcq.fixtures(64)["gradient"]

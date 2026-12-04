@@ -78,8 +78,10 @@ a borda não é múltipla de 4.
    não mexer.
 6. **BC1 compacto (já entregue).** 4:1 em BC1 elegível, ~479 MiB observados
    no iPad (T009-J/HANDOFF). Não é deste marco.
-7. **Demover BC2/BC3 opacos para BC1 (marco 2.2).** 4 bpp contra 8 bpp,
-   50% na parcela opaca; volume real desconhecido até `SP_BC_HIST bc=132..135`.
+7. **Demover BC2/BC3 opacos para BC1 (marco 2.2).** A metade de cor pode ser
+   reusada com o conserto por bloco, mas o BC1 compacto termina em ASTC 4×4 =
+   8 bpp — o mesmo custo de BC2/BC3. Não há economia de memória nessa cadeia;
+   ver `research/bc-quality/README.md`.
 8. **Pool de staging.** Já medido e rejeitado na T009-CDE (+60 MiB). Não
    repetir.
 

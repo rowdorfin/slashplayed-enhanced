@@ -9,6 +9,10 @@ sem alterar o runtime. O marco 2.1 (baseline BC1) também vive aqui.
 - `bcq.py` — geradores, codecs BC1/BC2/BC3 sintéticos, candidato, PSNR/SSIM,
   tabelas e JSON. Só stdlib.
 - `test_bcq.py` — testes unitários (`python3 -m unittest discover -s research/bc-quality`).
+- `chain.c` — cadeia ponta a ponta BC2/BC3 opaco → BC1 → ASTC 4×4, usando o
+  transcode real (`shims/metal/spbcastc.c`) e o decoder independente do teste
+  BC1. `build.sh` compila; `./chain` roda.
+- `README.md` — este relatório.
 
 ## Comandos
 
@@ -17,6 +21,7 @@ python3 research/bc-quality/bcq.py           # marco 2.1: baseline BC1
 python3 research/bc-quality/bcq.py --bc23    # marco 2.2: BC2/BC3 + candidatos
 python3 research/bc-quality/bcq.py --bc23 --json
 python3 -m unittest discover -s research/bc-quality
+sh research/bc-quality/build.sh && research/bc-quality/chain
 ```
 
 ## Imagens e medição
@@ -30,19 +35,41 @@ janelas 8×8; no RGB, só texels visíveis e janelas com pelo menos 8 amostras.
 
 ## Critérios e origem
 
-- **Gate histórico (T009-J-REPORT.md:47):** RGB ≥ 40 dB e erro máximo de alfa
-  ≤ 4 (BC2) / ≤ 8 (BC3), medidos contra a referência decodificada em BC.
+- **Gate histórico (docs/T009-J-REPORT.md:47):** RGB ≥ 40 dB e erro máximo de
+  alfa ≤ 4 (BC2) / ≤ 8 (BC3), medidos contra a referência decodificada em BC.
   Não há limiar de PSNR no `shims/metal/spbcfallback.m`; o código só define
-  elegibilidade e política de formato. O gate de 40 dB veio do relatório da
-  T009-J.
+  elegibilidade e política de formato.
 - **Problema do gate absoluto:** o próprio BC1 sintético fica em 38,68 dB no
   gradiente e a referência BC2/BC3 fica em 35,69 dB na folhagem. Um gate de
-  40 dB absoluto reprovaria o formato que já está em produção. Por isso, para
-  um candidato que reusa o RGB do BC1, o critério operacional deste estudo é
+  40 dB absoluto reprovaria o formato que já está em produção. Para um
+  candidato que reusa o RGB do BC1, o critério operacional deste estudo é
   **não-regressão** (proposta): RGB ≥ referência − 0,5 dB e SSIM ≥ referência
   − 0,005 no domínio da imagem original, mais o limite de alfa acima.
 - **`mask = 0`** (erro de alfa nos texels 0/255) é diagnóstico proposto, não
   um gate histórico; aparece no marco 2.1.
+
+## Layout real e o furo do reuso cru
+
+BC2 e BC3 guardam **alfa nos bytes 0..7 e a metade de cor nos bytes 8..15**
+(`SPBCDecodeBlock` em `shims/metal/spbcdecode.c:500-506`). A metade de cor é
+sempre decodificada em modo de **quatro cores**, qualquer que seja a ordem de
+c0 e c1. O BC1 decide o modo pela ordem: `c0 > c1` é quatro cores; `c0 <= c1`
+é três cores/punch-through, e o índice 3 fica transparente.
+
+Reusar os 8 bytes crus, portanto, corrompe blocos reais:
+
+- `c0 < c1`: o BC2/BC3 usa as quatro cores; o BC1 lê três e o índice 3 vira
+  transparente. Conserto: trocar os endpoints e remapear 0↔1 e 2↔3 (XOR 1 em
+  cada campo de dois bits).
+- `c0 == c1`: as quatro cores do BC2/BC3 são iguais, mas no BC1 o índice 3 é
+  transparente. Conserto: mapear todos os índices para 0, mantendo os
+  endpoints; o índice 0 devolve a cor com alfa 255.
+- `c0 > c1`: já é quatro cores; copiar como está.
+
+`fix_bc1_color_block` implementa isso em `bcq.py`, e o teste
+`test_c0_below_c1_needs_the_per_block_fix`/`test_c0_equals_c1_needs_the_per_block_fix`
+usa blocos montados à mão (como se viessem do jogo) e prova que o reuso cru
+difere e o conserto dá RGB idêntico à decodificação BC2/BC3.
 
 ## Referências BC2/BC3 e o candidato
 
@@ -50,70 +77,107 @@ BC2/BC3 usam o mesmo bloco de cor BC1 de 8 bytes e mais 8 bytes de alfa; o
 encoder sintético usa endpoints min/max e quantização por proximidade. Ele não
 é um encoder de produção; serve para gerar a referência que o shim veria.
 
-O candidato é **demover BC2/BC3 para BC1 (4 bpp)**:
-
-- **Textura opaca (alfa todo 255):** reusa os 8 bytes de cor do BC2/BC3, byte a
-  byte, e descarta a metade de alfa. RGB e alfa ficam exatos.
-- **Alfa binário (só 0/255):** reencoda os blocos com BC1 punch-through; o alfa
-  fica exato, mas o RGB visível pode regredir porque o punch-through usa três
-  cores em vez de quatro.
-- **Alfa graduado:** não é elegível; a tabela mostra o resultado forçado só
-  para documentar a rejeição.
-
+O candidato é **demover BC2/BC3 opacos para BC1 (4 bpp) com o conserto por
+bloco**, e depois seguir o caminho existente do BC1 compacto: BC1 → ASTC 4×4.
 Por que difere da T009-I/J: as tentativas anteriores reencodavam BC2/BC3 para
-um contêiner novo (ASTC 4×4 direto, 8 bpp) ou para 16 bpp empacotado
-(ABGR4/A1BGR5/B5G6R5). Este candidato não troca de contêiner nem reencoda o
-RGB no caso opaco: ele remove a metade de alfa que é comprovadamente
-desnecessária. É o único caminho abaixo de 8 bpp que preserva o RGB existente
-sem perda.
+ASTC 4×4 direto (8 bpp) ou 16 bpp empacotado. Aqui não há reencode do RGB: os
+8 bytes de cor do jogo são corrigidos bloco a bloco e entregues ao transcode
+BC1→ASTC que já existe.
 
-## Resultados (64×64, 1 nível, host)
+## Resultados
+
+### BC1 demotion (64×64, 1 nível, host)
 
 `bytes` é o total da imagem; BC2/BC3 = 4096 B (8 bpp), demover = 2048 B
-(4 bpp), ABGR4 = 8192 B (16 bpp). A economia da demolição é 2048 B por imagem
-(50%) quando elegível.
+(4 bpp), ABGR4 = 8192 B (16 bpp). O demote já inclui o conserto por bloco.
 
 ```text
 kind  fixture    format        bpp  bytes   RGBref  SSIMref  alfaMax  RGBorig SSIMorig  status
-BC2   gradient   BC1 demote      4   2048      inf    1.000        0    38.68    0.961  approved
-BC2   grid       BC1 demote      4   2048      inf    1.000        0    45.49    1.000  approved
-BC2   foliage    BC1 demote      4   2048    39.69    0.985        0    34.25    0.950  rejected (RGB regression)
-BC2   text       BC1 demote      4   2048    48.39    0.997       85    40.18    0.997  rejected (graded alpha)
-BC3   gradient   BC1 demote      4   2048      inf    1.000        0    38.68    0.961  approved
-BC3   grid       BC1 demote      4   2048      inf    1.000        0    45.49    1.000  approved
-BC3   foliage    BC1 demote      4   2048    39.69    0.985        0    34.25    0.950  rejected (RGB regression)
-BC3   text       BC1 demote      4   2048    48.39    0.997       97    40.18    0.997  rejected (graded alpha)
+BC2   gradient   BC1 demote      4   2048      inf    1.000        0    38.68    0.961  approved (fix)
+BC2   grid       BC1 demote      4   2048      inf    1.000        0    45.49    1.000  approved (fix)
+BC2   foliage    BC1 demote      4   2048    39.69    0.985        0    34.25    0.950  rejected (RGB)
+BC2   text       BC1 demote      4   2048    48.39    0.997       85    40.18    0.997  rejected (alpha)
+BC3   gradient   BC1 demote      4   2048      inf    1.000        0    38.68    0.961  approved (fix)
+BC3   grid       BC1 demote      4   2048      inf    1.000        0    45.49    1.000  approved (fix)
+BC3   foliage    BC1 demote      4   2048    39.69    0.985        0    34.25    0.950  rejected (RGB)
+BC3   text       BC1 demote      4   2048    48.39    0.997       97    40.18    0.997  rejected (alpha)
 ```
 
-Referências e concorrentes (mesma execução):
+Referências e concorrentes: BC2/BC3 ref RGB 35,69–45,49 dB; ABGR4 RGB
+32,78–35,03 dB (reprovado, 16 bpp); ASTC 4×4 direto T009-J 32,60 dB em
+ruído/folhagem e alfa 43/56 no texto (reprovado, 8 bpp).
+
+### Cadeia completa BC2/BC3 opaco → BC1 → ASTC 4×4
+
+Saída de `research/bc-quality/chain` (host, 1 thread; 64×64, slices 1 e 2,
+mips 64/32/16/8):
 
 ```text
-BC2/BC3 ref: RGB 35,69–45,49 dB, alfa 0 para opaco/binário.
-ABGR4:      RGB 32,78–35,03 dB (reprovado); 16 bpp, 8192 B.
-ASTC 4x4:   T009-J mediu 32,60 dB em ruído/folhagem e alfa 43/56 em texto/UI
-            (reprovado); 8 bpp, 4096 B, sem ganho sobre BC2/BC3.
+kind fixture  side slices rawRGB rawMax rawA chainRGB chainMax chainA sRGBdB sRGBmax
+BC2  gradient 64 1        inf   0   0   61.93   1        0       inf   0
+BC2  noise    64 1        inf   0   0   55.10   1        0       inf   0
+BC2  leaves   64 1        inf   0   0   55.53   1        0       inf   0
+BC3  gradient 64 1        inf   0   0   61.93   1        0       inf   0
+BC3  noise    64 1        inf   0   0   54.98   1        0       inf   0
+BC3  leaves   64 1        inf   0   0   55.47   1        0       inf   0
 ```
+
+- **Fidelidade BC1:** nos blocos gerados, `c0 > c1` e o reuso cru já coincide
+  (`rawRGB inf`). Nos blocos de jogo montados à mão, o reuso cru difere
+  (`c0<c1`: 16 bytes RGB; `c0==c1`: 12 bytes RGB e alfa 0 no índice 3); com o
+  conserto, `fixedRGBdiff=0` e `fixedAlpha=255`.
+- **ASTC:** RGB 54,98–61,93 dB, erro máximo 1; alfa exato (0). sRGB deu
+  `inf/0` neste conjunto (as duas decodificações coincidem nos bytes).
+- **Mips:** todos os níveis 64→8 repetem a faixa; 8×8 no gradiente é `inf`.
+- **Slices:** 2 slices dão os mesmos números (a cadeia é por bloco).
+- **Atualização parcial:** um retângulo de 2×1 blocos em (1,1) foi
+  transcodificado e só os dois blocos alvo mudaram: `PASS`.
+- **Custo:** 531 MPix/s para fix + BC1→ASTC (1024×1024 ×16, host).
+- **Memória final:** ASTC 4×4 = 16 B por bloco = **8 bpp**; BC2/BC3 = 16 B =
+  **8 bpp**; o BC1 compacto também termina em 8 bpp. Não há expansão para
+  RGBA8, mas **não há economia** contra BC2/BC3 nem contra o BC1 compacto.
 
 ## Decisão
 
-- **Aprovado:** demover BC2/BC3 **opacos** para BC1, 4 bpp, com igualdade
-  byte a byte de RGB e alfa. É o único candidato abaixo de 8 bpp aprovado.
-- **Reprovado:** demover alfa binário; na folhagem o RGB caiu de 35,69 para
-  34,25 dB e o SSIM de 0,966 para 0,950 na imagem original (−1,44 dB, −0,016),
-  acima da tolerância proposta. Pode ser reavaliado por textura, mas não como
-  regra geral.
-- **Reprovado:** alfa graduado (texto/UI); erro máximo 85 (BC2) / 97 (BC3),
-  muito acima de 4/8.
-- **Reprovado:** ABGR4 e ASTC 4×4 direto, como na T009-J.
+- **BC1 demotion: APROVADO COM conserto por bloco** para texturas opacas; o
+  RGB fica idêntico ao BC2/BC3 e o alfa é 255. Sem o conserto, blocos com
+  `c0 <= c1` corrompem.
+- **Cadeia completa: REPROVADO como economia de memória.** O destino ASTC 4×4
+  é 8 bpp, igual ao BC2/BC3 original e ao BC1 compacto. A cadeia preserva a
+  fidelidade e melhora o RGB frente ao ASTC direto de BC2/BC3 (54–62 dB contra
+  ~32 dB), mas não reduz bytes. Pelo critério do marco (“abaixo de 8 bpp”),
+  não passa.
+- **Reprovado:** alfa binário (folhagem, RGB −1,44 dB), alfa graduado
+  (texto, erro 85/97), ABGR4 16 bpp e ASTC 4×4 direto.
+
+## Pré-requisitos de runtime (se algum dia for proposto)
+
+1. **Elegibilidade em todos os mips, slices e arrays.** A textura só pode ser
+   demovida se todo o conteúdo for opaco; um único mip ou slice com alfa
+   graduado invalida a textura inteira.
+2. **Atualizações parciais (`replaceRegion`).** O caminho BC1 compacto exige
+   origem e tamanho alinhados a blocos 4×4; uma atualização que cubra parte de
+   um bloco-linha precisa ser recusada ou combinada com o bloco existente. O
+   teste cobre um retângulo alinhado de 2×1 blocos, não um replace desalinhado.
+3. **Custo do scan e memória temporária.** A elegibilidade exige varrer todos
+   os blocos (alfa) antes de decidir; o harness não mede esse scan. Ele precisa
+   entrar no orçamento de CPU e de memória temporária, e não pode repetir a
+   cada upload.
+4. **Mudança de formato vista pelo cliente.** O cliente pediu BC2/BC3; o shim
+   entrega ASTC 4×4. Views, blits, readback, geração de mips e sRGB precisam
+   ser recusados ou traduzidos exatamente como no caminho BC1 compacto
+   (`SPBC1CompactEligible` só aceita BC1; aqui seria preciso estender a
+   elegibilidade e manter a variante sRGB).
+5. **Sem expansão final para RGBA8.** O destino precisa ser ASTC Private e o
+   upload precisa passar pelo staging existente; qualquer recusa deve manter o
+   caminho RGBA8, não um ASTC incompleto.
 
 ## Limitações
 
-- A elegibilidade de textura opaca precisa valer para **todos** os mips, slices
-  e atualizações futuras; a decisão no `newTexture` não pode olhar só o
-  primeiro upload. É o mesmo risco estrutural apontado na T009-J.
-- O harness cobre um nível de mip. A cadeia completa e o custo de padding do
-  Metal ficam para a validação no aparelho.
+- O harness cobre um nível por vez, não a cadeia de mips completa do jogo; a
+  elegibilidade por textura precisa valer para todos.
 - O encoder de referência é sintético e simples; os números comparam formatos,
   não o encoder do jogo.
+- O custo de 531 MPix/s é do host; o A16 e o staging não foram medidos.
 - Nada aqui foi habilitado no runtime. O BC1 compacto (T009-I) permanece
   intacto.
