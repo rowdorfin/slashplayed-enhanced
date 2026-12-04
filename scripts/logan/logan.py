@@ -154,6 +154,12 @@ def _fmt_mib(value: Optional[int]) -> str:
     return f"{value / MIB:.1f}"
 
 
+def _fmt_rate(value: Optional[float]) -> str:
+    if value is None:
+        return "n/a"
+    return f"{value / MIB:.1f}"
+
+
 def collect_footprint(records: Sequence[LogRecord]) -> List[Dict[str, object]]:
     """Exact `SP_MEM` samples, or the coarser `stats:` footprint as fallback."""
     points: List[Dict[str, object]] = []
@@ -315,6 +321,340 @@ def summarize_metal(records: Sequence[LogRecord]) -> Dict[str, object]:
     }
 
 
+def _unwrap_series(points: Sequence[Dict[str, object]], key: str) -> List[Tuple[float, int]]:
+    """Turn wall-clock samples into an increasing seconds axis (past midnight too)."""
+    series: List[Tuple[float, int]] = []
+    offset = 0.0
+    previous: Optional[float] = None
+    for point in points:
+        value = point.get(key)
+        ts = point.get("ts")
+        if value is None or ts is None:
+            continue
+        moment = float(ts) + offset
+        while previous is not None and moment < previous - 43200:
+            offset += 86400
+            moment += 86400
+        series.append((moment, int(value)))
+        previous = moment
+    return series
+
+
+def growth(series: Sequence[Tuple[float, int]], window_s: float = 30.0) -> Dict[str, object]:
+    """Overall slope and the steepest slope inside any `window_s` span."""
+    if len(series) < 2:
+        return {
+            "overall_bytes_per_s": None,
+            "peak_window_bytes_per_s": None,
+            "peak_window_start": None,
+            "peak_window_end": None,
+            "last_window_delta_bytes": None,
+            "window_s": window_s,
+        }
+    first_t, first_v = series[0]
+    last_t, last_v = series[-1]
+    span = last_t - first_t
+    overall = (last_v - first_v) / span if span > 0 else None
+    best: Optional[Tuple[float, float, float]] = None  # rate, start, end
+    for index, (start_t, start_v) in enumerate(series):
+        for end_t, end_v in series[index + 1:]:
+            elapsed = end_t - start_t
+            if elapsed <= 0:
+                continue
+            if elapsed > window_s:
+                break
+            rate = (end_v - start_v) / elapsed
+            if best is None or rate > best[0]:
+                best = (rate, start_t, end_t)
+    tail = next((point for point in series if point[0] >= last_t - window_s), series[-1])
+    return {
+        "overall_bytes_per_s": overall,
+        "peak_window_bytes_per_s": best[0] if best else None,
+        "peak_window_start": best[1] if best else None,
+        "peak_window_end": best[2] if best else None,
+        "last_window_delta_bytes": last_v - tail[1],
+        "window_s": window_s,
+    }
+
+
+def _stack_parts(stack: str) -> List[str]:
+    return [part.strip() for part in stack.split(",") if part.strip()]
+
+
+def collect_callsites(records: Sequence[LogRecord]) -> List[Dict[str, object]]:
+    """Group `SP_ALLOC_TOP` rows by their five-frame stack.
+
+    The group hash (`site`/`site5`) changes with ASLR, so stacks are the stable
+    key. With T009-K logs the rows are already grouped by five frames
+    (`rank=site5`); older logs print per four-frame site rows and this function
+    sums the sites that share a stack. Only one ranking is used per session:
+    `rank=live`, not the `rank=growth` dump printed at the same second. Top-N
+    truncation still applies: absence from a snapshot is not proof of zero.
+    """
+    rows = [record for record in records if record.tag == "SP_ALLOC_TOP" and "stack" in record.kv]
+    site5_rows = [record for record in rows if record.kv.get("rank") == "site5"]
+    live_rows = [record for record in rows if record.kv.get("rank") == "live"]
+    chosen = site5_rows or live_rows
+    groups: Dict[Tuple[str, ...], Dict[str, object]] = {}
+    for record in chosen:
+        order = record.ts if record.ts is not None else 1e9 + record.line_no
+        key = tuple(_stack_parts(record.kv["stack"]))
+        site = record.kv.get("site") or record.kv.get("site5") or f"line{record.line_no}"
+        group = groups.setdefault(
+            key,
+            {
+                "stack": list(key),
+                "sites": {},
+                "site_order": {},
+                "per_snapshot": {},
+                "ts_text": {},
+                "names": set(),
+            },
+        )
+        live = _int(record.kv, "live") or 0
+        bucket = group["per_snapshot"].setdefault(order, {})
+        previous = bucket.get(site)
+        if previous is None or live > previous["live"]:
+            bucket[site] = {
+                "live": live,
+                "peak": _int(record.kv, "peak") or 0,
+                "blocks": _int(record.kv, "blocks") or 0,
+                "delta": _int(record.kv, "delta") or 0,
+            }
+        group["ts_text"][order] = record.ts_text
+        if order >= group["site_order"].get(site, float("-inf")):
+            group["sites"][site] = record.kv
+            group["site_order"][site] = order
+        for field in ("firstName", "lastName"):
+            name = record.kv.get(field)
+            if name and name != "-":
+                group["names"].add(name)
+
+    out: List[Dict[str, object]] = []
+    for group in groups.values():
+        snapshots: List[Dict[str, object]] = []
+        for order, bucket in sorted(group["per_snapshot"].items()):
+            snapshots.append(
+                {
+                    "ts_text": group["ts_text"].get(order),
+                    "live": sum(entry["live"] for entry in bucket.values()),
+                    "peak": sum(entry["peak"] for entry in bucket.values()),
+                    "blocks": sum(entry["blocks"] for entry in bucket.values()),
+                    "delta": sum(entry["delta"] for entry in bucket.values()),
+                }
+            )
+        lives = [snapshot["live"] for snapshot in snapshots]
+        observed_peak = max(lives) if lives else 0
+        first_live = lives[0] if lives else 0
+        last_live = lives[-1] if lives else 0
+        if observed_peak == 0:
+            trend = "unknown"
+        elif last_live == 0:
+            trend = "transient"
+        elif last_live > first_live + max(8 * MIB, first_live // 10):
+            trend = "growing"
+        elif last_live >= max(1, int(first_live * 0.8)) and last_live >= observed_peak // 2:
+            trend = "sustained"
+        elif last_live <= observed_peak // 2:
+            trend = "declined"
+        else:
+            trend = "mixed"
+        totals: Dict[str, int] = {"allocs": 0, "frees": 0, "reallocs": 0, "realloc_bytes": 0}
+        lifetime_weight = 0
+        lifetime_total = 0
+        for kv in group["sites"].values():
+            for field, target in (("allocs", "allocs"), ("frees", "frees"),
+                                  ("reallocs", "reallocs"), ("reallocBytes", "realloc_bytes")):
+                totals[target] += _int(kv, field) or 0
+            mean_lifetime = _int(kv, "meanLifetimeUs") or 0
+            lifetime_total += mean_lifetime * (_int(kv, "allocs") or 0)
+            lifetime_weight += _int(kv, "allocs") or 0
+        first = snapshots[0] if snapshots else {}
+        last = snapshots[-1] if snapshots else {}
+        out.append(
+            {
+                "stack": group["stack"],
+                "stack_text": ",".join(group["stack"]),
+                "site_hashes": sorted(group["sites"]),
+                "snapshots": len(snapshots),
+                "first_ts": first.get("ts_text"),
+                "last_ts": last.get("ts_text"),
+                "first_live_bytes": first_live,
+                "last_live_bytes": last_live,
+                "observed_peak_live_bytes": observed_peak,
+                "blocks_last": last.get("blocks", 0),
+                "delta_last_bytes": last.get("delta", 0),
+                "allocs": totals["allocs"],
+                "frees": totals["frees"],
+                "reallocs": totals["reallocs"],
+                "realloc_bytes": totals["realloc_bytes"],
+                "mean_lifetime_us": (lifetime_total // lifetime_weight) if lifetime_weight else None,
+                "thread_names": sorted(group["names"]),
+                "trend": trend,
+            }
+        )
+    out.sort(key=lambda item: (-int(item["last_live_bytes"]), -int(item["observed_peak_live_bytes"])))
+    return out
+
+_STATS_FULL_RE = re.compile(
+    r"stats:\s+(?P<fps>[0-9.]+)\s+fps,\s+worst\s+(?P<worst>\d+)\s+ms,"
+    r"\s+(?P<slow>\d+)\s+over\s+50\s+ms\s*\|\s*gpu\s+(?P<gpu>[0-9.]+)%"
+    r"\s+\((?P<gpu_ms>[0-9.]+)\s+ms/frame,\s+(?P<buffers>\d+)\s+buffers\)"
+    r"\s*\|\s*cpu\s+(?P<cpu>[0-9.]+)%\s+\((?P<threads>\d+)\s+threads:.*?\)"
+    r"\s*\|\s*footprint\s+(?P<footprint>\d+)\s+MB\s+\(peak\s+(?P<peak>\d+)\),"
+    r"\s+(?P<left>\d+)\s+MB\s+left\s*\|\s*thermal\s+(?P<thermal>[^|]+?)\s*\|"
+    r"\s*vmResident=(?P<resident>\d+)\s+vmInternal=(?P<internal>\d+)"
+    r"\s+vmCompressed=(?P<compressed>\d+)",
+    re.DOTALL,
+)
+
+
+def collect_stats(records: Sequence[LogRecord]) -> List[Dict[str, object]]:
+    points: List[Dict[str, object]] = []
+    names = {
+        "fps": "fps", "worst": "worst_ms", "slow": "over_50ms", "gpu": "gpu_percent",
+        "gpu_ms": "gpu_ms_per_frame", "buffers": "gpu_buffers", "cpu": "cpu_percent",
+        "threads": "thread_count", "footprint": "footprint_mb", "peak": "peak_mb",
+        "left": "left_mb", "thermal": "thermal", "resident": "resident",
+        "internal": "internal", "compressed": "compressed",
+    }
+    float_fields = {"fps", "gpu", "gpu_ms", "cpu"}
+    string_fields = {"thermal"}
+    # The frame-time tail arrived later than the base stats line and older
+    # sessions stop before it, so each field is optional and read separately.
+    tail_fields = {
+        "p50Ms": ("p50_ms", int),
+        "p95Ms": ("p95_ms", int),
+        "p99Ms": ("p99_ms", int),
+        "over33Ms": ("over_33ms", int),
+        "gpuSum": ("gpu_sum_percent", lambda value: float(value.rstrip("%"))),
+        "bcUploadBuffers": ("bc_upload_buffers", int),
+        "bcUploadBufferSumMs": ("bc_upload_sum_ms", float),
+        "gpuEvictedRanges": ("gpu_evicted_ranges", int),
+        "gpuClippedBuffers": ("gpu_clipped_buffers", int),
+    }
+    for record in records:
+        if record.tag != "stats":
+            continue
+        match = _STATS_FULL_RE.search(record.raw)
+        if not match:
+            continue
+        point: Dict[str, object] = {
+            "ts": record.ts,
+            "ts_text": record.ts_text,
+            "line": record.line_no,
+        }
+        for source, target in names.items():
+            raw = match.group(source)
+            if raw is None:
+                point[target] = None
+            elif source in string_fields:
+                point[target] = raw
+            elif source in float_fields:
+                point[target] = float(raw)
+            else:
+                point[target] = int(raw)
+        point["thermal"] = (point["thermal"] or "").strip()
+        tail = parse_kv(record.raw)
+        for source, (target, cast) in tail_fields.items():
+            raw = tail.get(source)
+            try:
+                point[target] = cast(raw) if raw is not None else None
+            except ValueError:
+                point[target] = None
+        points.append(point)
+    return points
+
+
+def summarize_stats(records: Sequence[LogRecord]) -> Dict[str, object]:
+    points = collect_stats(records)
+    if not points:
+        return {
+            "samples": 0, "series": [],
+            "fps_mean": None, "fps_min": None, "fps_max": None,
+            "p95_ms_max": None, "p99_ms_max": None,
+            "over_50ms_total": None, "last": None,
+        }
+    fps = [point["fps"] for point in points if point["fps"] is not None]
+    p95 = [point["p95_ms"] for point in points if point.get("p95_ms") is not None]
+    p99 = [point["p99_ms"] for point in points if point.get("p99_ms") is not None]
+    over = [point["over_50ms"] for point in points if point.get("over_50ms") is not None]
+    last = points[-1]
+    return {
+        "samples": len(points),
+        "fps_mean": round(sum(fps) / len(fps), 3) if fps else None,
+        "fps_min": min(fps) if fps else None,
+        "fps_max": max(fps) if fps else None,
+        "p95_ms_max": max(p95) if p95 else None,
+        "p99_ms_max": max(p99) if p99 else None,
+        "over_50ms_total": sum(over) if over else None,
+        "last": {
+            "ts": last.get("ts_text"),
+            "fps": last.get("fps"),
+            "p50_ms": last.get("p50_ms"),
+            "p95_ms": last.get("p95_ms"),
+            "p99_ms": last.get("p99_ms"),
+            "footprint_mb": last.get("footprint_mb"),
+            "thermal": last.get("thermal"),
+        },
+        "series": points,
+    }
+
+
+_FOOTPRINT_MB_RE = re.compile(r"footprint\s+(\d+)\s+MB\s+\(peak\s+(\d+)\)")
+
+
+def summarize_warnings(records: Sequence[LogRecord]) -> Dict[str, object]:
+    lifecycle: List[Dict[str, object]] = []
+    pressure: List[Dict[str, object]] = []
+    sources: List[Dict[str, object]] = []
+    for record in records:
+        if record.tag == "lifecycle" and _WARNING_RE.search(record.raw):
+            match = _FOOTPRINT_MB_RE.search(record.raw)
+            lifecycle.append(
+                {
+                    "ts": record.ts_text,
+                    "line": record.line_no,
+                    "footprint_mb": int(match.group(1)) if match else None,
+                    "peak_mb": int(match.group(2)) if match else None,
+                }
+            )
+        elif record.tag == "SP_MEM_PRESSURE":
+            pressure.append(
+                {
+                    "ts": record.ts_text,
+                    "line": record.line_no,
+                    "source": record.kv.get("source"),
+                    "level": record.kv.get("level"),
+                    "warnings": _int(record.kv, "warnings"),
+                    "footprint": _int(record.kv, "phys_footprint"),
+                }
+            )
+        elif record.tag == "SP_MEM_SOURCE" and record.kv.get("event") == "warning":
+            sources.append(
+                {
+                    "ts": record.ts_text,
+                    "line": record.line_no,
+                    "count": _int(record.kv, "count"),
+                    "dropped": _int(record.kv, "dropped"),
+                    "legacy_available": _int(record.kv, "legacyAvailable"),
+                }
+            )
+    timestamps = [item["ts"] for item in lifecycle + pressure if item["ts"]]
+    return {
+        "lifecycle_count": len(lifecycle),
+        "max_pressure_warnings": max(
+            (item["warnings"] for item in pressure if item["warnings"] is not None), default=None
+        ),
+        "source_warning_rows": len(sources),
+        "first_ts": timestamps[0] if timestamps else None,
+        "last_ts": timestamps[-1] if timestamps else None,
+        "lifecycle": lifecycle,
+        "pressure": pressure,
+        "sources": sources,
+    }
+
+
 def summarize(records: Sequence[LogRecord]) -> Dict[str, object]:
     footprint = collect_footprint(records)
     malloc = collect_malloc(records)
@@ -323,6 +663,11 @@ def summarize(records: Sequence[LogRecord]) -> Dict[str, object]:
     last = next((record for record in reversed(records) if record.ts is not None), None)
     footprint_peak = max(footprint, key=lambda point: point["bytes"]) if footprint else None
     malloc_peak = max(malloc, key=lambda point: point["in_use"]) if malloc else None
+    footprint_growth = growth(_unwrap_series(footprint, "bytes"))
+    malloc_growth = growth(_unwrap_series(malloc, "in_use"))
+    callsites = collect_callsites(records)
+    stats = summarize_stats(records)
+    warnings = summarize_warnings(records)
     return {
         "schema": "sp-logan/1",
         "source": records[0].source if records else None,
@@ -338,6 +683,7 @@ def summarize(records: Sequence[LogRecord]) -> Dict[str, object]:
             "peak_ts": footprint_peak["ts_text"] if footprint_peak else None,
             "first_bytes": footprint[0]["bytes"] if footprint else None,
             "last_bytes": footprint[-1]["bytes"] if footprint else None,
+            "growth": footprint_growth,
         },
         "malloc": {
             "samples": len(malloc),
@@ -347,10 +693,14 @@ def summarize(records: Sequence[LogRecord]) -> Dict[str, object]:
             "last_in_use_bytes": malloc[-1]["in_use"] if malloc else None,
             "last_allocated_bytes": malloc[-1]["allocated"] if malloc else None,
             "last_blocks": malloc[-1]["blocks"] if malloc else None,
+            "growth": malloc_growth,
         },
         "footprint_series": footprint,
         "malloc_series": malloc,
         "metal": metal,
+        "callsites": callsites,
+        "stats": stats,
+        "warnings": warnings,
     }
 
 
@@ -425,6 +775,70 @@ def render_text(summary: Dict[str, object], max_points: int) -> str:
         )
     )
     series = summary["malloc_series"]
+    footprint_growth = summary["footprint"]["growth"]
+    malloc_growth = summary["malloc"]["growth"]
+    lines.append(
+        "growth: footprint overall={fp} MiB/s peak_{window}s={fpeak} MiB/s "
+        "last_{window}s={ftail} MiB | malloc overall={m} MiB/s last_{window}s={mtail} MiB".format(
+            fp=_fmt_rate(footprint_growth["overall_bytes_per_s"]),
+            fpeak=_fmt_rate(footprint_growth["peak_window_bytes_per_s"]),
+            ftail=_fmt_mib(footprint_growth["last_window_delta_bytes"]),
+            m=_fmt_rate(malloc_growth["overall_bytes_per_s"]),
+            mtail=_fmt_mib(malloc_growth["last_window_delta_bytes"]),
+            window=int(footprint_growth["window_s"]),
+        )
+    )
+    callsites = summary["callsites"]
+    lines.append(f"callsites: {len(callsites)} stack groups (site5 grouping; top 10 by last live)")
+    for site in callsites[:10]:
+        stack = ",".join(site["stack"][:3])
+        threads = ", ".join(site["thread_names"][:3]) or "-"
+        lines.append(
+            "  {live:>10} MiB  {trend:<9}  {stack}  allocs={allocs} frees={frees} "
+            "reallocs={reallocs} threads={threads}".format(
+                live=_fmt_mib(site["last_live_bytes"]),
+                trend=site["trend"],
+                stack=stack,
+                allocs=site["allocs"],
+                frees=site["frees"],
+                reallocs=site["reallocs"],
+                threads=threads,
+            )
+        )
+    warnings = summary["warnings"]
+    lines.append(
+        "warnings: lifecycle={lifecycle} max_pressure={pressure} source_rows={sources} "
+        "first={first} last={last}".format(
+            lifecycle=warnings["lifecycle_count"],
+            pressure=warnings["max_pressure_warnings"],
+            sources=warnings["source_warning_rows"],
+            first=warnings["first_ts"],
+            last=warnings["last_ts"],
+        )
+    )
+    stats = summary["stats"]
+    if stats["samples"]:
+        last_stats = stats["last"]
+        lines.append(
+            "fps: samples={samples} mean={mean} min={low} max={high} "
+            "p95max={p95}ms p99max={p99}ms over50_total={over}".format(
+                samples=stats["samples"],
+                mean=stats["fps_mean"],
+                low=stats["fps_min"],
+                high=stats["fps_max"],
+                p95=stats["p95_ms_max"],
+                p99=stats["p99_ms_max"],
+                over=stats["over_50ms_total"],
+            )
+        )
+        lines.append(
+            "     last {ts}: fps={fps} p50={p50}ms p95={p95}ms p99={p99}ms "
+            "footprint={footprint} MB thermal={thermal}".format(
+                ts=last_stats["ts"], fps=last_stats["fps"], p50=last_stats["p50_ms"],
+                p95=last_stats["p95_ms"], p99=last_stats["p99_ms"],
+                footprint=last_stats["footprint_mb"], thermal=last_stats["thermal"],
+            )
+        )
     if series:
         picked, omitted = downsample(series, max_points)
         lines.append("malloc series (ts, in_use MiB, allocated MiB, blocks):")

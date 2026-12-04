@@ -33,8 +33,14 @@ FIXTURE = """\
 09:00:07 SP_MEM phys_footprint=629145600 resident_size=200000000 internal=100000000 compressed=400000000 deviceCurrentAllocatedSize=300000000 metalTracked=200000000
 09:00:08 SP_MALLOC inUse=314572800 allocated=335544320 blocks=1200
 09:00:09 SP_MALLOC inUse=419430400 allocated=440401920 blocks=1400
+09:00:09 SP_ALLOC_TOP reason=rate rank=live site=def stack=guest+0x2cc854c,guest+0x1159c44 live=10485760 blocks=1 peak=10485760 peakBlocks=1 total=10485760 allocs=3 frees=1 reallocBytes=0 reallocs=0 meanLifetimeUs=0 firstTid=42 firstName="-" lastTid=42 lastName="TACT Task Thread" delta=10485760
+09:00:09 SP_ALLOC_TOP reason=rate rank=live site=ccc stack=guest+0x2cc854c,guest+0x9999999 live=4194304 blocks=1 peak=4194304 peakBlocks=1 total=4194304 allocs=1 frees=0 reallocBytes=0 reallocs=0 meanLifetimeUs=0 firstTid=42 firstName="-" lastTid=42 lastName="ThreadPool Low 0" delta=4194304
+09:00:09 SP_ALLOC_TOP reason=rate rank=live site=ddd stack=guest+0x2cc854c,guest+0x7777777 live=4194304 blocks=1 peak=4194304 peakBlocks=1 total=4194304 allocs=1 frees=0 reallocBytes=0 reallocs=0 meanLifetimeUs=0 firstTid=42 firstName="-" lastTid=42 lastName="Disk Queue 0" delta=4194304
 09:00:10 SP_MEM phys_footprint=419430400 resident_size=180000000 internal=90000000 compressed=300000000 deviceCurrentAllocatedSize=250000000 metalTracked=150000000
 09:00:11 [sp:AppKit] lifecycle: MEMORY WARNING | footprint 400 MB (peak 600), 600 MB left | thermal nominal
+09:00:11 [sp:AppKit] SP_MEM_PRESSURE source=UIKit level=warn warnings=1 phys_footprint=419430400
+09:00:11 SP_ALLOC_TOP reason=warning rank=live site=ccc stack=guest+0x2cc854c,guest+0x9999999 live=16777216 blocks=1 peak=16777216 peakBlocks=1 total=16777216 allocs=2 frees=0 reallocBytes=0 reallocs=0 meanLifetimeUs=0 firstTid=42 firstName="-" lastTid=42 lastName="ThreadPool Low 0" delta=12582912
+09:00:11 SP_ALLOC_TOP reason=warning rank=live site=ddd stack=guest+0x2cc854c,guest+0x7777777 live=0 blocks=0 peak=4194304 peakBlocks=1 total=4194304 allocs=1 frees=1 reallocBytes=0 reallocs=0 meanLifetimeUs=100 firstTid=42 firstName="-" lastTid=42 lastName="Disk Queue 0" delta=-4194304
 09:00:12 SP_MEM phys_footprint=838860800 resident_size=250000000 internal=100000000 compressed=500000000 deviceCurrentAllocatedSize=400000000 metalTracked=300000000
 """
 
@@ -123,6 +129,46 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(summary["footprint"]["samples"], 1)
         self.assertEqual(summary["footprint"]["peak_bytes"], 100 * logan.MIB)
 
+    def test_callsites_group_by_stack_and_classify_trend(self) -> None:
+        summary = logan.summarize(self.records)
+        sites = {site["stack"][1]: site for site in summary["callsites"]}
+        released = sites["guest+0x1159c44"]
+        self.assertEqual(released["site_hashes"], ["abc", "def"])
+        self.assertEqual(released["first_live_bytes"], 20971520)
+        self.assertEqual(released["last_live_bytes"], 10485760)
+        self.assertEqual(released["allocs"], 5)
+        self.assertEqual(released["frees"], 1)
+        self.assertEqual(released["trend"], "declined")
+        self.assertIn("TACT Task Thread", released["thread_names"])
+        self.assertEqual(sites["guest+0x9999999"]["trend"], "growing")
+        self.assertEqual(sites["guest+0x7777777"]["trend"], "transient")
+
+    def test_growth_uses_wall_clock(self) -> None:
+        summary = logan.summarize(self.records)
+        overall = summary["footprint"]["growth"]["overall_bytes_per_s"]
+        self.assertAlmostEqual(overall, (838860800 - 104857600) / 11, delta=1)
+        self.assertEqual(summary["footprint"]["growth"]["window_s"], 30.0)
+        self.assertEqual(summary["footprint"]["growth"]["last_window_delta_bytes"], 734003200)
+
+    def test_stats_and_frame_times(self) -> None:
+        summary = logan.summarize(self.records)
+        stats = summary["stats"]
+        self.assertEqual(stats["samples"], 1)
+        self.assertEqual(stats["fps_mean"], 30.0)
+        self.assertEqual(stats["p95_ms_max"], 37)
+        self.assertEqual(stats["p99_ms_max"], 42)
+        self.assertEqual(stats["over_50ms_total"], 3)
+        self.assertEqual(stats["last"]["p50_ms"], 34)
+        self.assertEqual(stats["last"]["thermal"], "nominal")
+
+    def test_memory_warnings(self) -> None:
+        summary = logan.summarize(self.records)
+        warnings = summary["warnings"]
+        self.assertEqual(warnings["lifecycle_count"], 1)
+        self.assertEqual(warnings["max_pressure_warnings"], 1)
+        self.assertEqual(warnings["first_ts"], "09:00:11")
+        self.assertEqual(warnings["lifecycle"][0]["footprint_mb"], 400)
+
     def test_warning_and_alloc_big_are_parsed(self) -> None:
         warnings = [record for record in self.records if "MEMORY WARNING" in record.raw]
         big = [record for record in self.records if record.tag == "SP_ALLOC_BIG"]
@@ -150,6 +196,8 @@ class CliTests(unittest.TestCase):
         result = self.run_cli(self.path)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("peak=800.0 MiB (838860800 bytes) at 09:00:12", result.stdout)
+        self.assertIn("callsites:", result.stdout)
+        self.assertIn("fps: samples=1", result.stdout)
         self.assertIn("malloc series", result.stdout)
 
     def test_json_output(self) -> None:
@@ -159,6 +207,8 @@ class CliTests(unittest.TestCase):
         self.assertEqual(payload["schema"], "sp-logan/1")
         self.assertEqual(payload["footprint"]["peak_bytes"], 838860800)
         self.assertEqual(len(payload["malloc_series"]), 3)
+        self.assertEqual(len(payload["callsites"]), 3)
+        self.assertEqual(payload["warnings"]["lifecycle_count"], 1)
 
     def test_missing_file_exits_two(self) -> None:
         result = self.run_cli(os.path.join(HERE, "does-not-exist.log"))
