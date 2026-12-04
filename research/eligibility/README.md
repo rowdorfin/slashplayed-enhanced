@@ -60,3 +60,121 @@ um formato já entregue nem sobrevive a atualizações posteriores. Portanto:
   conteúdo) mais instrumentação opt-in;
 - a instrumentação mede a fração opaca **observada** e o teto de economia, sem
   prometer ganho físico.
+
+## Marco 2.2 — biblioteca de diagnóstico
+
+Arquivos novos (nenhum toca `spbcfallback.m`):
+
+- `shims/metal/spbceligibility.h` — API C pura, sem Metal.
+- `shims/metal/spbceligibility.c` — classificação de alfa e contadores.
+- `shims/metal/tests/test_bc_eligibility.c` — testes de host (ASan/UBSan).
+- `shims/metal/tests/bench_bc_eligibility.c` — custo por bloco.
+- `shims/metal/tests/run.sh` — compila e roda os dois acima.
+
+### API
+
+- `SPBC2BlockAlpha` / `SPBC3BlockAlpha` classificam a metade de alfa de um
+  bloco: `opaque` (tudo 255), `binary` (só 0/255, com algum 0) ou `graded`.
+  BC3 usa as mesmas tabelas de `spbcdecode.c:130-145`.
+- `SPBCEligibilityInit` deixa `enabled = false` e `sampleEvery = 1`.
+  `SPBCEligibilityEnable(stats, N)` liga e amostra 1 bloco a cada N.
+- `SPBCEligibilityBegin` registra a textura raiz no momento da criação: conta
+  formato (BC2/BC3), sRGB, dimensão, mips, e calcula uma vez os bytes RGBA8
+  (baseline do aparelho) e ASTC 4×4 (destino) com `SPBCTextureBytes` /
+  `SPBCASTCTextureBytes` de `spbclayout.c`.
+- `SPBCEligibilityBlocks` recebe uma região de upload (blocos BC2/BC3, stride,
+  origem em texels, largura, altura, nível, slice) e atualiza contadores.
+  Blocos parcialmente cobertos nunca são classificados: os texels de fora vêm
+  de conteúdo anterior e não provam nada. A amostragem é um passo determinístico
+  sobre coordenadas absolutas de bloco, nível e slice, então não depende da
+  ordem dos uploads.
+- `SPBCEligibilityLog` devolve uma linha `SP_BC_ELIG ...` (snprintf).
+
+Limites explícitos da conta: a textura só entra em `savedUpperBytes` se uma
+única chamada de conteúdo cobriu blocos amostrados todos opacos e nenhum bloco
+parcial; `savedOptimisticBytes` mantém a textura mesmo com chamadas posteriores,
+desde que o alfa amostrado continue opaco. Por serem amostrados, ambos são
+**tetos**, não medições; a linha carrega `sample=N`.
+
+### Gancho exato para o líder (sem editar `spbcfallback.m`)
+
+1. Incluir `"spbceligibility.h"` perto de `spbcfallback.m:22`.
+2. Perto de `spbcfallback.m:107` (`static SPBCStaging spBCStaging;`), declarar
+   `static SPBCEligibility spBCEligibility;`.
+3. Em `SPBCTextureInfo` (`spbcfallback.m:169-179`), adicionar
+   `@public SPBCEligibilityTexture eligibility;` (o tipo é C puro; `memset`
+   implícito do objeto não é garantido, então `SPBCEligibilityBegin` zera).
+4. Em `spBCInstall` (`spbcfallback.m:1993`), depois do `if (!enabled) return;`
+   em `spbcfallback.m:2011`:
+   ```c
+   SPBCEligibilityInit(&spBCEligibility);
+   const char *elig = getenv("SP_BC_ELIG");
+   if (elig && strcmp(elig, "1") == 0) {
+       const char *sample = getenv("SP_BC_ELIG_SAMPLE");
+       SPBCEligibilityEnable(&spBCEligibility, sample ? (unsigned)atoi(sample) : 16);
+   }
+   ```
+   Desligado por padrão; `SP_BC_ELIG=1` liga e `SP_BC_ELIG_SAMPLE=N` ajusta.
+5. Em `converted` (`spbcfallback.m:1054-1127`), dentro de `if (!view)` e depois
+   de `info.kind`/`info.requested` estarem definidos (por volta de `1093`),
+   chamar:
+   ```c
+   SPBCEligibilityBegin(&spBCEligibility, &info.eligibility,
+       (unsigned long)requested, (unsigned long)texture.textureType,
+       texture.width, texture.height, texture.depth,
+       texture.mipmapLevelCount, texture.arrayLength, texture.sampleCount);
+   ```
+   Só texturas raiz BC2/BC3 entram; views e outros formatos são ignorados pela
+   biblioteca.
+6. Em `uploadBC` (`spbcfallback.m:844`), depois que `SPBCMakeLayout` vencer
+   (`spbcfallback.m:862-868`) e antes de `SPBCNextUploadTile` (`869`):
+   ```c
+   SPBCEligibilityBlocks(&spBCEligibility, &info.eligibility,
+       (const uint8_t *)source, layout.row,
+       region.origin.x, region.origin.y,
+       layout.size.width, layout.size.height, level, slice);
+   ```
+   `layout.offset` é 0 nesse caminho (`863` passa `0`); `layout.size` já vem
+   recortado na borda do mip. `SPBCMakeLayout` exige origem múltipla de 4
+   (`spbclayout.c:70-71`), então a biblioteca só vê bordas parciais de recorte.
+7. Em `spBCSummary` (`spbcfallback.m:396`), junto do bloco
+   `SP_BC_COMPACT` (`532-547`):
+   ```c
+   if (spBCEligibility.enabled) {
+       char line[1024];
+       SPBCEligibilityLog(&spBCEligibility, line, sizeof line);
+       spBCLog(@"%s", line);
+   }
+   ```
+
+**Cobertura:** este gancho mede o tráfego de `replaceRegion`/`uploadBC`. Blits
+`copyFromBuffer:...toTexture:` (`spbcfallback.m:1527-1620`) também entregam
+conteúdo e **não** passam por `uploadBC`; enquanto não houver um gancho em
+`stageUpload`/commit, a linha `SP_BC_ELIG` é um limite inferior do que o jogo
+envia e um teto do que é opaco. `generateMipmapsForTexture:` é recusado para
+compactas (`1770-1781`), então mips gerados não entram na conta.
+
+**Build:** `shims/generated/build.sh:29` lista os `.c` do libspMetal
+manualmente. O líder precisa acrescentar `../metal/spbceligibility.c` a essa
+linha; sem isso o include do passo 1 não linka no dylib.
+
+### Testes e custo
+
+Comando: `bash shims/metal/tests/run.sh` (cc 15.2.0, x86_64, ASan/UBSan).
+
+Cobertura: blocos opacos, binário e graduado em BC2 e BC3; textura mista;
+atualização posterior removendo o crédito estrito; região desalinhada/parcial;
+amostragem 1-em-N e stride de linha; buckets de dimensão/mips; sRGB; formato
+não suportado; desligado não move contador.
+
+Benchmark de host (`-O1`, 4096 blocos por chamada, 200 chamadas):
+
+```text
+SP_BC_ELIG bench blocks=4096 iterations=200 bc2Every1NsPerBlock=20.30 \
+  bc2Every8NsPerBlock=6.86 bc3Every1NsPerBlock=30.76 disabledNsPerCall=4.91
+```
+
+O custo por bloco é dominado pelos incrementos atômicos; a 20–31 ns/bloco, uma
+textura 1024² (65.536 blocos) custa ~1,3–2,0 ms para varrer inteira. Com
+`SP_BC_ELIG_SAMPLE=16`, cai para ~1/16 disso. Desligada, a chamada custa ~5 ns
+(um teste de `began` e de `enabled`) e não altera contador.
