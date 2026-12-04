@@ -104,6 +104,19 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(summary["malloc"]["peak_in_use_bytes"], 419430400)
         self.assertEqual(summary["malloc"]["last_blocks"], 1400)
 
+    def test_metal_peaks_and_texture_summary(self) -> None:
+        summary = logan.summarize(self.records)
+        metal = summary["metal"]
+        self.assertEqual(metal["samples"], 4)
+        self.assertEqual(metal["peak_device_current_allocated_bytes"], 400000000)
+        self.assertEqual(metal["peak_device_current_allocated_ts"], "09:00:12")
+        self.assertEqual(metal["peak_metal_tracked_bytes"], 300000000)
+        self.assertEqual(metal["last_device_current_allocated_bytes"], 400000000)
+        self.assertEqual(metal["summary_samples"], 1)
+        self.assertEqual(metal["max_texture_live_bytes"], 1048576)
+        self.assertEqual(metal["max_staging_peak_bytes"], 8388608)
+        self.assertEqual(metal["last_textures_created"], 2)
+
     def test_stats_footprint_is_the_fallback_only(self) -> None:
         stats_only = [record for record in self.records if record.tag == "stats"]
         summary = logan.summarize(stats_only)

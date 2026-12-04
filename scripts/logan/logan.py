@@ -218,9 +218,107 @@ def collect_malloc(records: Sequence[LogRecord]) -> List[Dict[str, object]]:
     return points
 
 
+def collect_metal(records: Sequence[LogRecord]) -> List[Dict[str, object]]:
+    """Metal totals as `SP_MEM` records them: device allocation and the shim ledger."""
+    points: List[Dict[str, object]] = []
+    for record in records:
+        if record.tag != "SP_MEM" or record.ts is None:
+            continue
+        device = _int(record.kv, "deviceCurrentAllocatedSize")
+        tracked = _int(record.kv, "metalTracked")
+        if device is None and tracked is None:
+            continue
+        points.append(
+            {
+                "ts": record.ts,
+                "ts_text": record.ts_text,
+                "line": record.line_no,
+                "device_current_allocated": device,
+                "metal_tracked": tracked,
+            }
+        )
+    return points
+
+
+def collect_metal_summary(records: Sequence[LogRecord]) -> List[Dict[str, object]]:
+    """`SP_BC_FALLBACK summary` rows: textures, staging, and heap accounting."""
+    rows: List[Dict[str, object]] = []
+    for record in records:
+        if record.tag != "SP_BC_FALLBACK" or record.ts is None:
+            continue
+        if "textureLiveBytes" not in record.kv:
+            continue  # the one-line "enabled" record has no counters
+        rows.append(
+            {
+                "ts": record.ts,
+                "ts_text": record.ts_text,
+                "line": record.line_no,
+                "textures_created": _int(record.kv, "textures"),
+                "texture_frees": _int(record.kv, "textureFrees"),
+                "texture_live": _int(record.kv, "textureLive"),
+                "texture_live_bytes": _int(record.kv, "textureLiveBytes"),
+                "staging_peak_bytes": _int(record.kv, "stagingPeakBytes"),
+                "staging_live_bytes": _int(record.kv, "stagingLiveBytes"),
+                "heaps": _int(record.kv, "heaps"),
+                "heap_bytes": _int(record.kv, "heapBytes"),
+                "device_current_allocated": _int(record.kv, "deviceCurrentAllocatedSize"),
+            }
+        )
+    return rows
+
+
+def summarize_metal(records: Sequence[LogRecord]) -> Dict[str, object]:
+    points = collect_metal(records)
+    rows = collect_metal_summary(records)
+    device_peak = max(
+        (point for point in points if point["device_current_allocated"] is not None),
+        key=lambda point: point["device_current_allocated"],
+        default=None,
+    )
+    tracked_peak = max(
+        (point for point in points if point["metal_tracked"] is not None),
+        key=lambda point: point["metal_tracked"],
+        default=None,
+    )
+    live_peak = max(
+        (row for row in rows if row["texture_live_bytes"] is not None),
+        key=lambda row: row["texture_live_bytes"],
+        default=None,
+    )
+    staging_peak = max(
+        (row for row in rows if row["staging_peak_bytes"] is not None),
+        key=lambda row: row["staging_peak_bytes"],
+        default=None,
+    )
+    last_row = rows[-1] if rows else None
+    last_point = points[-1] if points else None
+    return {
+        "samples": len(points),
+        "summary_samples": len(rows),
+        "peak_device_current_allocated_bytes": device_peak["device_current_allocated"] if device_peak else None,
+        "peak_device_current_allocated_ts": device_peak["ts_text"] if device_peak else None,
+        "last_device_current_allocated_bytes": last_point["device_current_allocated"] if last_point else None,
+        "peak_metal_tracked_bytes": tracked_peak["metal_tracked"] if tracked_peak else None,
+        "peak_metal_tracked_ts": tracked_peak["ts_text"] if tracked_peak else None,
+        "last_metal_tracked_bytes": last_point["metal_tracked"] if last_point else None,
+        "max_texture_live_bytes": live_peak["texture_live_bytes"] if live_peak else None,
+        "max_texture_live_ts": live_peak["ts_text"] if live_peak else None,
+        "last_textures_live": last_row["texture_live"] if last_row else None,
+        "last_textures_created": last_row["textures_created"] if last_row else None,
+        "last_texture_frees": last_row["texture_frees"] if last_row else None,
+        "max_staging_peak_bytes": staging_peak["staging_peak_bytes"] if staging_peak else None,
+        "last_staging_live_bytes": last_row["staging_live_bytes"] if last_row else None,
+        "last_heaps": last_row["heaps"] if last_row else None,
+        "last_heap_bytes": last_row["heap_bytes"] if last_row else None,
+        "metal_series": points,
+        "summary_series": rows,
+    }
+
+
 def summarize(records: Sequence[LogRecord]) -> Dict[str, object]:
     footprint = collect_footprint(records)
     malloc = collect_malloc(records)
+    metal = summarize_metal(records)
     first = _first_ts(records)
     last = next((record for record in reversed(records) if record.ts is not None), None)
     footprint_peak = max(footprint, key=lambda point: point["bytes"]) if footprint else None
@@ -252,6 +350,7 @@ def summarize(records: Sequence[LogRecord]) -> Dict[str, object]:
         },
         "footprint_series": footprint,
         "malloc_series": malloc,
+        "metal": metal,
     }
 
 
@@ -301,6 +400,28 @@ def render_text(summary: Dict[str, object], max_points: int) -> str:
             peak=_fmt_mib(malloc["peak_in_use_bytes"]),
             peak_ts=malloc["peak_in_use_ts"],
             blocks=malloc["last_blocks"],
+        )
+    )
+    metal = summary["metal"]
+    lines.append(
+        "metal: samples={samples} peak_device={device} MiB (at {device_ts}) "
+        "peak_tracked={tracked} MiB last_device={last_device} MiB".format(
+            samples=metal["samples"],
+            device=_fmt_mib(metal["peak_device_current_allocated_bytes"]),
+            device_ts=metal["peak_device_current_allocated_ts"],
+            tracked=_fmt_mib(metal["peak_metal_tracked_bytes"]),
+            last_device=_fmt_mib(metal["last_device_current_allocated_bytes"]),
+        )
+    )
+    lines.append(
+        "       textures_live={live} MiB created={created} frees={frees} "
+        "staging_peak={staging} MiB heaps={heaps} ({heap_bytes} MiB)".format(
+            live=_fmt_mib(metal["max_texture_live_bytes"]),
+            created=metal["last_textures_created"],
+            frees=metal["last_texture_frees"],
+            staging=_fmt_mib(metal["max_staging_peak_bytes"]),
+            heaps=metal["last_heaps"],
+            heap_bytes=_fmt_mib(metal["last_heap_bytes"]),
         )
     )
     series = summary["malloc_series"]
