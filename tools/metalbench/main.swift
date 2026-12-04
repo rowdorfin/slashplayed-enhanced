@@ -109,9 +109,51 @@ func testBC1() throws -> String {
     return "passed"
 }
 let bc1Status = try testBC1()
+func syntheticProfile() throws -> [String: Int] {
+    let data = try Data(contentsOf: URL(fileURLWithPath: "tools/metalbench/profiles/ventobravo-2342af8.json"))
+    guard let profile = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let count = profile["textures_created"] as? Int, let frees = profile["texture_frees"] as? Int,
+          let stagingBytes = profile["staging_peak_bytes"] as? Int, let seed = profile["seed"] as? Int,
+          let sides = profile["synthetic_texture_sides"] as? [Int], !sides.isEmpty,
+          count > 0, frees >= 0, frees <= count, stagingBytes > 0,
+          sides.allSatisfy({ $0 > 0 && $0 <= 1024 }) else {
+        throw NSError(domain: "invalid synthetic profile", code: 1)
+    }
+    guard let stagingBuffer = device.makeBuffer(length: stagingBytes, options: .storageModeShared) else {
+        throw NSError(domain: "synthetic staging allocation", code: 1)
+    }
+    var state = UInt32(truncatingIfNeeded: seed)
+    var textures: [MTLTexture?] = []
+    var sizes: [Int] = []
+    var liveBytes = 0, peakBytes = stagingBuffer.length, releasedCount = 0
+    for index in 0..<count {
+        state = state &* 1664525 &+ 1013904223
+        let side = sides[Int(state % UInt32(sides.count))]
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: side, height: side, mipmapped: false)
+        d.storageMode = .private
+        guard let texture = device.makeTexture(descriptor: d) else { throw NSError(domain: "synthetic texture allocation", code: 1) }
+        let bytes = side * side * 4
+        textures.append(texture)
+        sizes.append(bytes)
+        liveBytes += bytes
+        peakBytes = max(peakBytes, liveBytes + stagingBuffer.length)
+        // Spread exactly `frees` releases over the sequence, oldest first.
+        let target = (index + 1) * frees / count
+        if target > releasedCount {
+            textures[releasedCount] = nil
+            liveBytes -= sizes[releasedCount]
+            releasedCount += 1
+        }
+    }
+    return ["textures_created": textures.count, "texture_references_released": releasedCount,
+            "textures_live_before_cleanup": textures.count - releasedCount,
+            "staging_logical_bytes": stagingBuffer.length, "peak_logical_bytes": peakBytes, "seed": seed]
+}
+let synthetic = try syntheticProfile()
 let result: [String: Any] = ["device": device.name, "test": "staging_upload_readback",
                              "status": "passed", "bytes": output.count,
                              "bc1": bc1Status,
+                             "synthetic_allocation_profile": synthetic,
                              "resource_cycle": ["created": created, "references_released": released,
                                                 "logical_peak_bytes": logicalPeak]]
 let json = try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])

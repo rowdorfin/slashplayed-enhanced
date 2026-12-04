@@ -10,4 +10,9 @@ Two native BC1 blocks are sampled by a compute shader and checked against green
 and transparent-black vectors; the JSON reports `skipped` if BC is unsupported.
 The BC test still requires an Apple CI run. ASTC conversion, render-pass execution,
 and on-device visual validation remain unimplemented.
+
+The synthetic Ventobravo profile uses logged aggregate counts and staging peak,
+but fixed-seed texture sizes and release order are invented. Its peak is logical
+requested bytes, not measured GPU memory. Run from the repository root so the
+profile can be found. It does not model device behavior or memory termination.
 Metal hardware availability on a CI runner is not assumed.
