@@ -655,6 +655,267 @@ def summarize_warnings(records: Sequence[LogRecord]) -> Dict[str, object]:
     }
 
 
+_PROFILE_RE = re.compile(r"build=(\S+)\s+profile=(\S+)\s+textureBackend=(\S+)")
+_PROFILE_DRAWABLE_RE = re.compile(r"real=drawable:(\S+)")
+_DEVICE_RE = re.compile(r"hw\.machine=([^} ]+)")
+_GPU_RE = re.compile(r'device="([^"]*)"')
+_PREFLIGHT_RE = re.compile(
+    r"hardware=(?P<hardware>.+?)\s+nativeBC=(?P<native_bc>\d+)\s+backend=(?P<backend>\S+)"
+    r"\s+profile=(?P<profile>\S+)\s+preset=(?P<preset>\S+)\s+resolution=(?P<resolution>\S+)"
+    r"\s+renderScale=(?P<render_scale>\S+)\s+textures=(?P<textures>\S+)"
+)
+_RESOLUTION_RE = re.compile(
+    r"requested=(?P<requested>\S+).*?drawable=(?P<drawable>\S+)\s+"
+    r"renderScale=(?P<render_scale>\S+).*?largestRT=(?P<largest_rt>\S+)"
+)
+_GRAPHICS_RE = re.compile(r"cvar=(?P<cvar>\S+).*?\beffective=(?P<effective>\S+)")
+
+
+def summarize_session(records: Sequence[LogRecord]) -> Dict[str, object]:
+    """Identity of the run, as the launcher and the Metal shim print it."""
+    session: Dict[str, object] = {
+        "build": None, "device": None, "gpu": None, "profile": None,
+        "texture_backend": None, "preset": None, "native_bc": None,
+        "backend": None, "resolution": None, "render_scale": None,
+        "drawable": None, "largest_rt": None, "alloc_trace": None,
+    }
+    for record in records:
+        if record.tag == "SP_A16_PROFILE":
+            match = _PROFILE_RE.search(record.raw)
+            if match and not session["build"]:
+                session["build"] = match.group(1)
+                session["profile"] = match.group(2)
+                session["texture_backend"] = match.group(3)
+            device = _DEVICE_RE.search(record.raw)
+            if device and not session["device"]:
+                session["device"] = device.group(1)
+            gpu = _GPU_RE.search(record.raw)
+            if gpu and not session["gpu"]:
+                session["gpu"] = gpu.group(1)
+            drawable = _PROFILE_DRAWABLE_RE.search(record.raw)
+            if drawable:
+                session["drawable"] = drawable.group(1)
+        elif record.tag == "SP_METAL_DIAG":
+            gpu = _GPU_RE.search(record.raw)
+            if gpu and not session["gpu"]:
+                session["gpu"] = gpu.group(1)
+        elif record.tag == "SP_PREFLIGHT":
+            match = _PREFLIGHT_RE.search(record.raw)
+            if match:
+                session["native_bc"] = int(match.group("native_bc"))
+                session["backend"] = match.group("backend")
+                session["profile"] = match.group("profile")
+                session["preset"] = match.group("preset")
+                session["resolution"] = match.group("resolution")
+                session["render_scale"] = match.group("render_scale")
+        elif record.tag == "SP_RESOLUTION":
+            match = _RESOLUTION_RE.search(record.raw)
+            if match:
+                session["drawable"] = match.group("drawable")
+                session["render_scale"] = match.group("render_scale")
+                session["largest_rt"] = match.group("largest_rt")
+        elif record.tag == "SP_ALLOC_COVER":
+            pass
+        elif record.tag == "SP_MEM_TRIM":
+            pass
+        if record.tag == "SP_GRAPHICS" and record.kv.get("cvar") == "RenderScale":
+            session["render_scale"] = record.kv.get("effective") or session["render_scale"]
+    alloc_trace = next(
+        (record.kv.get("SP_ALLOC_TRACE") for record in records
+         if record.tag == "SP_PREFLIGHT" and "SP_ALLOC_TRACE" in record.kv),
+        None,
+    )
+    session["alloc_trace"] = int(alloc_trace) if alloc_trace is not None else None
+    return session
+
+
+def summarize_staging(records: Sequence[LogRecord]) -> Dict[str, object]:
+    rows = [record for record in records if record.tag == "SP_BC_STAGING"]
+    batches = [record for record in records if record.tag == "SP_BC_BATCH"]
+    summaries = [
+        record for record in records
+        if record.tag == "SP_BC_FALLBACK" and "stagingPeakBytes" in record.kv
+    ]
+    pending_peak = max((_int(row.kv, "pendingPeak") or 0 for row in rows), default=None)
+    at_peak_pending = max((_int(row.kv, "atPeakPending") or 0 for row in rows), default=None)
+    at_peak_in_flight = max((_int(row.kv, "atPeakInFlight") or 0 for row in rows), default=None)
+    last = rows[-1] if rows else None
+    summary_last = summaries[-1] if summaries else None
+    return {
+        "samples": len(rows),
+        "pending_peak_bytes": pending_peak,
+        "at_peak_pending_bytes": at_peak_pending,
+        "at_peak_in_flight_bytes": at_peak_in_flight,
+        "last_pending_bytes": _int(last.kv, "pending") if last else None,
+        "last_in_flight_bytes": _int(last.kv, "inFlight") if last else None,
+        "staging_peak_bytes": _int(summary_last.kv, "stagingPeakBytes") if summary_last else None,
+        "staging_limit_hits": _int(summary_last.kv, "stagingLimitHits") if summary_last else None,
+        "over_limit": _int(summary_last.kv, "overLimit") if summary_last else None,
+        "over_limit_bytes": _int(summary_last.kv, "overLimitBytes") if summary_last else None,
+        "dropped": _int(summary_last.kv, "dropped") if summary_last else None,
+        "metal_allocation_failures": _int(summary_last.kv, "metalAllocationFailures") if summary_last else None,
+        "cpu_allocation_failures": _int(summary_last.kv, "cpuAllocationFailures") if summary_last else None,
+        "layout_failures": _int(summary_last.kv, "layoutFailures") if summary_last else None,
+        "max_batch_bytes": max((_int(row.kv, "maxBytes") or 0 for row in batches), default=None),
+        "max_batch_uploads": max((_int(row.kv, "maxUploads") or 0 for row in batches), default=None),
+        "padding_bytes": max((_int(row.kv, "paddingBytes") or 0 for row in batches), default=None),
+        "allocations_below_64k": max(
+            (_int(row.kv, "allocationsBelow64KiB") or 0 for row in batches), default=None
+        ),
+        "series": [
+            {
+                "ts": row.ts_text,
+                "pending": _int(row.kv, "pending"),
+                "in_flight": _int(row.kv, "inFlight"),
+                "pending_peak": _int(row.kv, "pendingPeak"),
+                "at_peak_pending": _int(row.kv, "atPeakPending"),
+                "at_peak_in_flight": _int(row.kv, "atPeakInFlight"),
+            }
+            for row in rows
+        ],
+    }
+
+
+def summarize_coverage(records: Sequence[LogRecord]) -> Dict[str, object]:
+    rows = [record for record in records if record.tag == "SP_ALLOC_COVER"]
+    series = [
+        {
+            "ts": row.ts_text,
+            "tracked": _int(row.kv, "tracked"),
+            "tracked_heap": _int(row.kv, "trackedHeap"),
+            "tracked_vm": _int(row.kv, "trackedVM"),
+            "malloc_large": _int(row.kv, "mallocLarge"),
+            "zone_in_use": _int(row.kv, "zoneInUse"),
+            "dropped": _int(row.kv, "dropped"),
+            "phantom": _int(row.kv, "phantom"),
+        }
+        for row in rows
+    ]
+    last = series[-1] if series else None
+    tracked_heap = last["tracked_heap"] if last else None
+    malloc_large = last["malloc_large"] if last else None
+    zone_in_use = last["zone_in_use"] if last else None
+    ratio_large = (
+        tracked_heap / malloc_large
+        if tracked_heap is not None and malloc_large not in (None, 0) else None
+    )
+    ratio_zone = (
+        tracked_heap / zone_in_use
+        if tracked_heap is not None and zone_in_use not in (None, 0) else None
+    )
+    return {
+        "samples": len(rows),
+        "last": last,
+        "tracked_to_malloc_large": ratio_large,
+        "tracked_to_zone_in_use": ratio_zone,
+        "sanity_ok": (
+            tracked_heap <= malloc_large
+            if tracked_heap is not None and malloc_large is not None else None
+        ),
+        "max_dropped": max((row["dropped"] or 0 for row in series), default=None),
+        "max_phantom": max((row["phantom"] or 0 for row in series), default=None),
+        "series": series,
+    }
+
+
+def compare_sessions(summaries: Sequence[Dict[str, object]]) -> Dict[str, object]:
+    """Side-by-side metrics for two or more analysed sessions (first is baseline)."""
+    metrics = [
+        ("footprint_peak_bytes", "peak footprint", lambda s: s["footprint"]["peak_bytes"]),
+        ("malloc_last_in_use_bytes", "malloc last in use", lambda s: s["malloc"]["last_in_use_bytes"]),
+        ("malloc_peak_in_use_bytes", "malloc peak in use", lambda s: s["malloc"]["peak_in_use_bytes"]),
+        ("metal_peak_device_bytes", "Metal device peak", lambda s: s["metal"]["peak_device_current_allocated_bytes"]),
+        ("metal_peak_tracked_bytes", "Metal ledger peak", lambda s: s["metal"]["peak_metal_tracked_bytes"]),
+        ("staging_peak_bytes", "staging peak", lambda s: s["staging"]["pending_peak_bytes"]),
+        ("fps_mean", "fps mean", lambda s: s["stats"]["fps_mean"]),
+        ("p95_ms_max", "p95 max", lambda s: s["stats"]["p95_ms_max"]),
+        ("warnings_lifecycle", "memory warnings", lambda s: s["warnings"]["lifecycle_count"]),
+        ("coverage_ratio", "tracked/mallocLarge", lambda s: s["coverage"]["tracked_to_malloc_large"]),
+    ]
+    sessions = []
+    for summary in summaries:
+        top = summary["callsites"][0] if summary["callsites"] else None
+        sessions.append(
+            {
+                "source": summary["source"],
+                "session": summary["session"],
+                "window": summary["window"],
+                "top_callsite": {
+                    "stack": top["stack_text"],
+                    "last_live_bytes": top["last_live_bytes"],
+                    "trend": top["trend"],
+                } if top else None,
+            }
+        )
+    deltas = []
+    baseline = summaries[0]
+    for index, summary in enumerate(summaries[1:], 1):
+        for key, label, getter in metrics:
+            try:
+                first = getter(baseline)
+                other = getter(summary)
+            except (KeyError, TypeError):
+                continue
+            delta = other - first if isinstance(first, (int, float)) and isinstance(other, (int, float)) else None
+            percent = (
+                (delta / first * 100.0)
+                if delta is not None and isinstance(first, (int, float)) and first not in (0, None)
+                else None
+            )
+            deltas.append(
+                {
+                    "metric": key,
+                    "label": label,
+                    "baseline": first,
+                    "session": index,
+                    "value": other,
+                    "delta": delta,
+                    "percent": percent,
+                }
+            )
+    return {"schema": "sp-logan-compare/1", "sessions": sessions, "deltas": deltas}
+
+
+def render_compare(report: Dict[str, object]) -> str:
+    lines: List[str] = []
+    for index, session in enumerate(report["sessions"]):
+        identity = session["session"]
+        lines.append(
+            "session {index}: {source}\n  build={build} device={device} profile={profile} "
+            "preset={preset} backend={backend} drawable={drawable}".format(
+                index=index, source=session["source"], build=identity.get("build"),
+                device=identity.get("device"), profile=identity.get("profile"),
+                preset=identity.get("preset"), backend=identity.get("backend"),
+                drawable=identity.get("drawable"),
+            )
+        )
+        top = session.get("top_callsite")
+        if top:
+            lines.append(
+                "  top callsite: {live} MiB {trend} {stack}".format(
+                    live=_fmt_mib(top["last_live_bytes"]), trend=top["trend"], stack=top["stack"]
+                )
+            )
+    if len(report["sessions"]) > 1:
+        lines.append("deltas vs session 0:")
+        for row in report["deltas"]:
+            value = row["value"]
+            baseline = row["baseline"]
+            if row["metric"] in ("footprint_peak_bytes", "malloc_last_in_use_bytes",
+                                 "malloc_peak_in_use_bytes", "metal_peak_device_bytes",
+                                 "metal_peak_tracked_bytes", "staging_peak_bytes"):
+                shown = f"{_fmt_mib(value)} MiB vs {_fmt_mib(baseline)} MiB"
+                change = f"{_fmt_mib(row['delta'])} MiB"
+            elif row["percent"] is not None:
+                shown = f"{value} vs {baseline}"
+                change = f"{row['delta']:+.3f} ({row['percent']:+.1f}%)"
+            else:
+                shown = f"{value} vs {baseline}"
+                change = f"{row['delta']:+}" if row["delta"] is not None else "n/a"
+            lines.append(f"  {row['label']:<22} {shown:<34} {change}")
+    return "\n".join(lines)
+
+
 def summarize(records: Sequence[LogRecord]) -> Dict[str, object]:
     footprint = collect_footprint(records)
     malloc = collect_malloc(records)
@@ -668,10 +929,14 @@ def summarize(records: Sequence[LogRecord]) -> Dict[str, object]:
     callsites = collect_callsites(records)
     stats = summarize_stats(records)
     warnings = summarize_warnings(records)
+    session = summarize_session(records)
+    staging = summarize_staging(records)
+    coverage = summarize_coverage(records)
     return {
         "schema": "sp-logan/1",
         "source": records[0].source if records else None,
         "line_count": len(records),
+        "session": session,
         "window": {
             "start": first.ts_text if first else None,
             "end": last.ts_text if last else None,
@@ -701,6 +966,8 @@ def summarize(records: Sequence[LogRecord]) -> Dict[str, object]:
         "callsites": callsites,
         "stats": stats,
         "warnings": warnings,
+        "staging": staging,
+        "coverage": coverage,
     }
 
 
@@ -720,6 +987,16 @@ def render_text(summary: Dict[str, object], max_points: int) -> str:
     lines: List[str] = []
     window = summary["window"]
     lines.append(f"source: {summary['source']}")
+    session = summary["session"]
+    lines.append(
+        "session: build={build} device={device} profile={profile} preset={preset} "
+        "backend={backend} drawable={drawable} renderScale={scale} trace={trace}".format(
+            build=session.get("build"), device=session.get("device"), profile=session.get("profile"),
+            preset=session.get("preset"), backend=session.get("backend"),
+            drawable=session.get("drawable"), scale=session.get("render_scale"),
+            trace=session.get("alloc_trace"),
+        )
+    )
     lines.append(
         "window: {start} -> {end} ({duration}s, {records} records)".format(
             start=window["start"], end=window["end"], duration=window["duration_s"],
@@ -816,6 +1093,42 @@ def render_text(summary: Dict[str, object], max_points: int) -> str:
             last=warnings["last_ts"],
         )
     )
+    staging = summary["staging"]
+    lines.append(
+        "staging: pending_peak={pending} MiB at_peak_pending={at_pending} MiB "
+        "in_flight_at_peak={at_flight} MiB batch_max={batch} MiB limit_hits={hits} "
+        "dropped={dropped} failures(metal/cpu/layout)={mf}/{cf}/{lf}".format(
+            pending=_fmt_mib(staging["pending_peak_bytes"]),
+            at_pending=_fmt_mib(staging["at_peak_pending_bytes"]),
+            at_flight=_fmt_mib(staging["at_peak_in_flight_bytes"]),
+            batch=_fmt_mib(staging["max_batch_bytes"]),
+            hits=staging["staging_limit_hits"],
+            dropped=staging["dropped"],
+            mf=staging["metal_allocation_failures"],
+            cf=staging["cpu_allocation_failures"],
+            lf=staging["layout_failures"],
+        )
+    )
+    coverage = summary["coverage"]
+    last_coverage = coverage["last"] or {}
+    lines.append(
+        "coverage: samples={samples} tracked={tracked} MiB heap={heap} MiB "
+        "mallocLarge={large} MiB ratio={ratio} zoneInUse={zone} MiB ratio={zone_ratio} "
+        "dropped={dropped} phantom={phantom} sanity={sanity}".format(
+            samples=coverage["samples"],
+            tracked=_fmt_mib(last_coverage.get("tracked")),
+            heap=_fmt_mib(last_coverage.get("tracked_heap")),
+            large=_fmt_mib(last_coverage.get("malloc_large")),
+            ratio=(f"{coverage['tracked_to_malloc_large']:.3f}"
+                   if coverage["tracked_to_malloc_large"] is not None else "n/a"),
+            zone=_fmt_mib(last_coverage.get("zone_in_use")),
+            zone_ratio=(f"{coverage['tracked_to_zone_in_use']:.3f}"
+                        if coverage["tracked_to_zone_in_use"] is not None else "n/a"),
+            dropped=last_coverage.get("dropped"),
+            phantom=last_coverage.get("phantom"),
+            sanity=coverage["sanity_ok"],
+        )
+    )
     stats = summary["stats"]
     if stats["samples"]:
         last_stats = stats["last"]
@@ -856,10 +1169,50 @@ def render_text(summary: Dict[str, object], max_points: int) -> str:
     return "\n".join(lines)
 
 
+def _read_summary(path: str) -> Optional[Dict[str, object]]:
+    try:
+        records = parse_file(path)
+    except OSError as error:
+        print(f"logan: cannot read {path}: {error}", file=sys.stderr)
+        return None
+    if not records:
+        print(f"logan: no lines in {path}", file=sys.stderr)
+        return None
+    return summarize(records)
+
+
+def _run_compare(argv: Sequence[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="logan compare",
+        description="Compare two or more Slashplayed session logs (first is the baseline).",
+    )
+    parser.add_argument("logs", nargs="+", help="spconsole.log files, read-only")
+    parser.add_argument("--json", action="store_true", help="print one JSON object")
+    args = parser.parse_args(argv)
+    if len(args.logs) < 2:
+        parser.error("compare needs at least two logs")
+    summaries = []
+    for path in args.logs:
+        summary = _read_summary(path)
+        if summary is None:
+            return 2
+        summaries.append(summary)
+    report = compare_sessions(summaries)
+    if args.json:
+        json.dump(report, sys.stdout, indent=2, sort_keys=True)
+        sys.stdout.write("\n")
+    else:
+        print(render_compare(report))
+    return 0
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    if arguments and arguments[0] == "compare":
+        return _run_compare(arguments[1:])
     parser = argparse.ArgumentParser(
         prog="logan",
-        description="Offline footprint and malloc triage for a Slashplayed session log.",
+        description="Offline footprint, malloc, Metal, callsite, FPS, staging, and coverage triage.",
     )
     parser.add_argument("log", help="spconsole.log or sp-metal-diag.log (read-only)")
     parser.add_argument("--json", action="store_true", help="print one JSON object instead of text")
@@ -869,16 +1222,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         default=40,
         help="cap the text malloc series length (0 = every sample; JSON is never capped)",
     )
-    args = parser.parse_args(argv)
-    try:
-        records = parse_file(args.log)
-    except OSError as error:
-        print(f"logan: cannot read {args.log}: {error}", file=sys.stderr)
+    args = parser.parse_args(arguments)
+    summary = _read_summary(args.log)
+    if summary is None:
         return 2
-    if not records:
-        print(f"logan: no lines in {args.log}", file=sys.stderr)
-        return 2
-    summary = summarize(records)
     if args.json:
         json.dump(summary, sys.stdout, indent=2, sort_keys=True)
         sys.stdout.write("\n")
