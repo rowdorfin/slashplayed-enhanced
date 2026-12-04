@@ -989,6 +989,8 @@ static NSArray<NSString *> *sp_retire_touch_hud(NSString *game) {
         { @"SPTouchHUD.toc", 208, @"026ce04d6d53dd40b11e782de0f8d45b3eba062af350af595bea6368f6441a58" },
         { @"SPTouchHUD.lua", 60126, @"2e1b3061432596b086139537df267a3799cae346e765a4eee3605090a9a1c5a7" },
         { @"SPTouchHUD.lua", 58993, @"d7a492252b59afd392b26b3a6f38a809d5c9c95645673d1076dd0942c2a3e413" },
+        { @"SPTouchHUD.lua", 70722, @"cf9fb2510a4f92ef657a84be3523d07440fafe5af1ec7d97c06494774134f830" },
+        { @"SPTouchHUD.toc", 228, @"117d3801f3db4cec335d6ee19f0a7dcd1e5a7f0b8447e9ebd8dfd10a1c506171" },
     };
     return sp_remove_packaged_addon(game, @"SPTouchHUD", shipped, sizeof shipped / sizeof shipped[0]);
 }
