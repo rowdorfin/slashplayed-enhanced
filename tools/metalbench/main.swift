@@ -38,7 +38,32 @@ guard output.enumerated().allSatisfy({ $0.element == UInt8($0.offset % 251) }) e
     fputs("texture readback mismatch\n", stderr)
     exit(1)
 }
+// Count references held by this test, not physical or driver-resident memory.
+let rounds = 4, buffersPerRound = 32, bufferBytes = 1024 * 1024
+var created = 0, released = 0, logicalPeak = 0
+for _ in 0..<rounds {
+    let succeeded: Bool = autoreleasepool {
+        var buffers: [MTLBuffer] = []
+        for _ in 0..<buffersPerRound {
+            guard let buffer = device.makeBuffer(length: bufferBytes, options: .storageModeShared) else {
+                return false
+            }
+            buffers.append(buffer)
+            created += 1
+            logicalPeak = max(logicalPeak, buffers.count * bufferBytes)
+        }
+        released += buffers.count
+        buffers.removeAll()
+        return true
+    }
+    guard succeeded else {
+        fputs("Metal buffer allocation failed during resource cycle\n", stderr)
+        exit(1)
+    }
+}
 let result: [String: Any] = ["device": device.name, "test": "staging_upload_readback",
-                             "status": "passed", "bytes": output.count]
+                             "status": "passed", "bytes": output.count,
+                             "resource_cycle": ["created": created, "references_released": released,
+                                                "logical_peak_bytes": logicalPeak]]
 let json = try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
 print(String(decoding: json, as: UTF8.self))
