@@ -78,6 +78,83 @@ class ImageTests(unittest.TestCase):
             bcq.encode_image(rgba, 63, 64)
 
 
+class BC23Tests(unittest.TestCase):
+    def test_bc2_alpha_is_exact(self):
+        levels = [0, 17, 34, 51, 68, 85, 102, 119, 136, 153, 170, 187, 204, 221, 238, 255]
+        block = [(20, 40, 60, levels[i]) for i in range(16)]
+        packed = bcq.encode_bc2_block(block)
+        self.assertEqual(len(packed), 16)
+        self.assertEqual(bcq.decode_bc2_alpha(packed), levels)
+
+    def test_bc3_alpha_is_within_quantization(self):
+        levels = [0, 8, 17, 33, 64, 95, 128, 160, 192, 224, 255] * 2
+        block = [(10, 20, 30, levels[i]) for i in range(16)]
+        packed = bcq.encode_bc3_block(block)
+        self.assertEqual(len(packed), 16)
+        decoded = bcq.decode_bc3_alpha(packed)
+        for source, result in zip(levels, decoded):
+            # Eight levels across the block's own range: worst case is about
+            # half the 255/7 step, so 18 is the honest bound for a full ramp.
+            self.assertLessEqual(abs(source - result), 18)
+
+    def test_bc23_colour_equals_bc1_half(self):
+        rgba = bcq.fixtures(32)["gradient"]
+        bc2 = bcq.encode_bc2_image(rgba, 32, 32)
+        bc3 = bcq.encode_bc3_image(rgba, 32, 32)
+        colour = b"".join(bc2[i:i + 8] for i in range(0, len(bc2), 16))
+        self.assertEqual(colour, b"".join(bc3[i:i + 8] for i in range(0, len(bc3), 16)))
+        expected = bcq.decode_image(colour, 32, 32)
+        for image in (bcq.decode_bc2_image(bc2, 32, 32), bcq.decode_bc3_image(bc3, 32, 32)):
+            for i in range(0, len(expected), 4):
+                self.assertEqual(image[i:i + 3], expected[i:i + 3])
+
+    def test_opaque_demotion_is_byte_exact(self):
+        rgba = bcq.fixtures(64)["gradient"]
+        self.assertEqual(bcq.alpha_class(rgba), "opaque")
+        blocks = bcq.encode_bc3_image(rgba, 64, 64)
+        reference = bcq.decode_bc3_image(blocks, 64, 64)
+        demoted = bcq.demote_blocks(blocks, 3, reference, 64, 64)
+        self.assertEqual(len(demoted), len(blocks) // 2)
+        self.assertEqual(bcq.decode_image(demoted, 64, 64), reference)
+
+    def test_binary_demotion_keeps_alpha(self):
+        rgba = bcq.fixtures(64)["foliage"]
+        self.assertEqual(bcq.alpha_class(rgba), "binary")
+        blocks = bcq.encode_bc2_image(rgba, 64, 64)
+        reference = bcq.decode_bc2_image(blocks, 64, 64)
+        demoted = bcq.decode_image(bcq.demote_blocks(blocks, 2, reference, 64, 64), 64, 64)
+        self.assertEqual(list(demoted[3::4]), list(reference[3::4]))
+
+    def test_graded_alpha_is_not_eligible(self):
+        rgba = bcq.fixtures(64)["text"]
+        self.assertEqual(bcq.alpha_class(rgba), "graded")
+        rows = {row["fixture"]: row for row in bcq.evaluate_bc23(64)
+                if row["format"] == "BC1 demote" and row["kind"] == 3}
+        self.assertEqual(rows["text"]["status"], "rejected")
+        self.assertEqual(rows["text"]["reason"], "graded alpha")
+
+    def test_bc23_rows_and_costs(self):
+        rows = bcq.evaluate_bc23(64)
+        self.assertEqual(len(rows), 24)
+        for row in rows:
+            if row["format"] == "BC1 demote":
+                self.assertEqual(row["bpp"], 4)
+                self.assertEqual(row["bytes"], 2048)
+                self.assertEqual(row["saved"], 2048)
+            elif row["format"] == "ABGR4":
+                self.assertEqual(row["bpp"], 16)
+                self.assertEqual(row["bytes"], 8192)
+            else:
+                self.assertEqual(row["bpp"], 8)
+                self.assertEqual(row["bytes"], 4096)
+
+    def test_abgr4_roundtrip_is_bounded(self):
+        rgba = bytes([0, 17, 34, 51] * 4)
+        decoded = bcq.decode_abgr4(bcq.abgr4_image(rgba))
+        for source, result in zip(rgba, decoded):
+            self.assertLessEqual(abs(source - result), 8)
+
+
 class MetricTests(unittest.TestCase):
     def test_identical_images_are_infinite(self):
         rgba = bytes([0, 0, 0, 0]) * 4

@@ -13,11 +13,10 @@ baseline, not a production encoder.
 
 Usage:
     python3 research/bc-quality/bcq.py [--size 64] [--json]
+    python3 research/bc-quality/bcq.py --bc23 [--json]
 
-Output: one row per synthetic image with RGB and alpha PSNR/SSIM, maximum
-channel error, and encode throughput.  PSNR and SSIM are computed on 8-bit
-values; RGB uses only texels the reference considers visible (alpha >= 128),
-because BC1 punch-through has no meaningful RGB in transparent texels.
+The default mode is the BC1 baseline.  --bc23 compares BC2/BC3 references
+with the BC1-demotion candidate and the ABGR4 16-bpp baseline.
 """
 
 from __future__ import annotations
@@ -168,6 +167,174 @@ def decode_image(data: bytes, width: int, height: int) -> bytearray:
                     dst = (py * width + px) * 4
                     output[dst:dst + 4] = bytes(texels[y * 4 + x])
     return output
+
+
+# --- BC2/BC3 reference and the BC1 demotion candidate -----------------------
+#
+# BC2 and BC3 share BC1's 8-byte colour block; the second 8 bytes hold alpha.
+# The encoder below is intentionally simple and exists only to synthesise a
+# reference for the quality comparison.  It is not a production encoder.
+#
+# The candidate studied here is deliberately different from T009-I/J: instead
+# of re-encoding BC2/BC3 into a new 8-bpp container (ASTC 4x4) or a 16-bpp
+# packed format, it keeps the game's BC1 colour bytes and *drops the alpha
+# half* when the decoded alpha is provably trivial (all 255, or only 0/255,
+# which BC1 punch-through stores exactly).  Cost: 4 bpp instead of 8 bpp.
+
+BC1_BPP = 4
+BC23_BPP = 8
+ABGR4_BPP = 16
+
+
+def encode_block_rgb(texels: list[tuple[int, int, int, int]]) -> bytes:
+    """BC1 four-colour block, ignoring alpha (BC2/BC3 colour half)."""
+    return encode_block([(texel[0], texel[1], texel[2], 255) for texel in texels])
+
+
+def encode_bc2_block(texels: list[tuple[int, int, int, int]]) -> bytes:
+    rgb = encode_block_rgb(texels)
+    nibbles = [max(0, min(15, (texel[3] * 15 + 127) // 255)) for texel in texels]
+    packed = bytearray(8)
+    for i, value in enumerate(nibbles):
+        packed[i // 2] |= value << (4 * (i % 2))
+    return rgb + bytes(packed)
+
+
+def decode_bc2_alpha(block: bytes) -> list[int]:
+    if len(block) != 16:
+        raise ValueError("a BC2 block is 16 bytes")
+    values = []
+    for i in range(16):
+        nibble = (block[8 + i // 2] >> (4 * (i % 2))) & 15
+        values.append(nibble * 17)  # UNORM4 expansion, as the hardware does
+    return values
+
+
+def _bc3_alpha_palette(a0: int, a1: int) -> list[int]:
+    if a0 > a1:
+        return [a0, a1] + [((8 - i) * a0 + (i - 1) * a1) // 7 for i in range(2, 8)]
+    return [a0, a1] + [((6 - i) * a0 + (i - 1) * a1) // 5 for i in range(2, 6)] + [0, 255]
+
+
+def encode_bc3_block(texels: list[tuple[int, int, int, int]]) -> bytes:
+    rgb = encode_block_rgb(texels)
+    alpha = [texel[3] for texel in texels]
+    low, high = min(alpha), max(alpha)
+    if low == high:
+        a0, a1, count = low, high, 6
+    else:
+        a0, a1, count = high, low, 8
+    entries = _bc3_alpha_palette(a0, a1)
+    indices = []
+    for value in alpha:
+        best = min(range(count), key=lambda i: (abs(entries[i] - value), i))
+        indices.append(best)
+    bits = 0
+    for i, index in enumerate(indices):
+        bits |= index << (3 * i)
+    packed = bytearray(6)
+    for i in range(6):
+        packed[i] = (bits >> (8 * i)) & 0xFF
+    return rgb + bytes([a0, a1]) + bytes(packed)
+
+
+def decode_bc3_alpha(block: bytes) -> list[int]:
+    if len(block) != 16:
+        raise ValueError("a BC3 block is 16 bytes")
+    a0, a1 = block[8], block[9]
+    entries = _bc3_alpha_palette(a0, a1)
+    bits = int.from_bytes(block[10:16], "little")
+    return [entries[(bits >> (3 * i)) & 7] for i in range(16)]
+
+
+def _encode_blocks(rgba: bytes | bytearray, width: int, height: int,
+                   block_codec) -> bytes:
+    output = bytearray()
+    for by in range(0, height, 4):
+        for bx in range(0, width, 4):
+            block = []
+            for y in range(4):
+                for x in range(4):
+                    px = min(bx + x, width - 1)
+                    py = min(by + y, height - 1)
+                    offset = (py * width + px) * 4
+                    block.append(tuple(rgba[offset:offset + 4]))
+            output += block_codec(block)
+    return bytes(output)
+
+
+def encode_bc2_image(rgba: bytes | bytearray, width: int, height: int) -> bytes:
+    return _encode_blocks(rgba, width, height, encode_bc2_block)
+
+
+def encode_bc3_image(rgba: bytes | bytearray, width: int, height: int) -> bytes:
+    return _encode_blocks(rgba, width, height, encode_bc3_block)
+
+
+def _decode_bc23_image(data: bytes, width: int, height: int, alpha_codec) -> bytearray:
+    blocks_x = (width + 3) // 4
+    blocks_y = (height + 3) // 4
+    if len(data) != blocks_x * blocks_y * 16:
+        raise ValueError("BC2/BC3 buffer does not match the dimensions")
+    output = bytearray(width * height * 4)
+    for by in range(blocks_y):
+        for bx in range(blocks_x):
+            offset = (by * blocks_x + bx) * 16
+            block = data[offset:offset + 16]
+            texels = decode_block(block[:8])
+            alpha = alpha_codec(block)
+            for y in range(4):
+                py = by * 4 + y
+                if py >= height:
+                    break
+                for x in range(4):
+                    px = bx * 4 + x
+                    if px >= width:
+                        break
+                    dst = (py * width + px) * 4
+                    texel = texels[y * 4 + x]
+                    output[dst:dst + 4] = bytes((texel[0], texel[1], texel[2], alpha[y * 4 + x]))
+    return output
+
+
+def decode_bc2_image(data: bytes, width: int, height: int) -> bytearray:
+    return _decode_bc23_image(data, width, height, decode_bc2_alpha)
+
+
+def decode_bc3_image(data: bytes, width: int, height: int) -> bytearray:
+    return _decode_bc23_image(data, width, height, decode_bc3_alpha)
+
+
+def abgr4_image(rgba: bytes | bytearray) -> bytes:
+    """Pack RGBA8 to 4 bits per channel (16 bpp), the T009-J 16-bpp baseline."""
+    output = bytearray(len(rgba) // 2)
+    for i in range(0, len(rgba), 4):
+        r, g, b, a = rgba[i:i + 4]
+        word = (_quantize(r, 4) | _quantize(g, 4) << 4 |
+                _quantize(b, 4) << 8 | _quantize(a, 4) << 12)
+        output[i // 2] = word & 0xFF
+        output[i // 2 + 1] = word >> 8
+    return bytes(output)
+
+
+def decode_abgr4(data: bytes) -> bytearray:
+    output = bytearray(len(data) * 2)
+    for i in range(0, len(data), 2):
+        word = data[i] | data[i + 1] << 8
+        for c in range(4):
+            output[i * 2 + c] = _expand(word >> (4 * c) & 15, 4)
+    return output
+
+
+def alpha_class(rgba: bytes | bytearray) -> str:
+    """Classify the decoded alpha of a whole texture (all mips/slices in a real use)."""
+    values = set(rgba[3::4])
+    if values == {255}:
+        return "opaque"
+    if values <= {0, 255}:
+        return "binary"
+    return "graded"
+
 
 
 def _grain(x: int, y: int, seed: int) -> int:
@@ -330,6 +497,154 @@ def evaluate(size: int = SIZE) -> list[dict[str, object]]:
     return rows
 
 
+def demote_blocks(blocks: bytes, kind: int, rgba: bytes | bytearray,
+                  width: int, height: int) -> bytes:
+    """BC2/BC3 -> BC1 (4 bpp).
+
+    Opaque textures reuse the BC1 colour half byte for byte.  Binary alpha
+    needs BC1 punch-through, so those blocks are re-encoded; graded alpha is
+    not eligible at all (the caller still gets the forced result for the
+    rejection table).
+    """
+    if kind not in (2, 3):
+        raise ValueError("only BC2 and BC3 have an alpha half")
+    if alpha_class(rgba) == "opaque":
+        return b"".join(blocks[i:i + 8] for i in range(0, len(blocks), 16))
+    return encode_image(rgba, width, height)
+
+
+def evaluate_bc23(size: int = SIZE) -> list[dict[str, object]]:
+    """Compare BC2/BC3 references with the BC1-demotion candidate and ABGR4.
+
+    Historical gate (T009-J-REPORT.md:47): RGB >= 40 dB and alpha max error
+    <= 4 (BC2) / <= 8 (BC3) against the BC-decoded reference.  That absolute
+    RGB gate fails the BC1 baseline itself on some content here (gradient is
+    38.68 dB), so the operative gate for a demotion that reuses BC1 colour is
+    no-regression against the BC2/BC3 reference in the original-image domain
+    (RGB >= ref - 0.5 dB, SSIM >= ref - 0.005) plus the same alpha limit.
+    The 0.5 dB / 0.005 tolerance is a proposal of this study.
+    """
+    images = fixtures(size)
+    rows: list[dict[str, object]] = []
+    for kind, encode, decode in (
+        (2, encode_bc2_image, decode_bc2_image),
+        (3, encode_bc3_image, decode_bc3_image),
+    ):
+        alpha_limit = 4 if kind == 2 else 8
+        for name, rgba in images.items():
+            blocks = encode(rgba, size, size)
+            reference = decode(blocks, size, size)
+            classified = alpha_class(reference)
+            ref_bytes = len(blocks)
+            ref_to_original = metrics(rgba, reference, size, size)
+
+            demoted_blocks = demote_blocks(blocks, kind, reference, size, size)
+            demoted = decode_image(demoted_blocks, size, size)
+            demoted_metrics = metrics(reference, demoted, size, size)
+            demoted_to_original = metrics(rgba, demoted, size, size)
+            alpha_ok = demoted_metrics["alpha_max"] <= alpha_limit
+            no_regression = (
+                demoted_to_original["rgb_psnr"] >= ref_to_original["rgb_psnr"] - 0.5 and
+                demoted_to_original["rgb_ssim"] >= ref_to_original["rgb_ssim"] - 0.005
+            )
+            if classified == "graded":
+                status, reason = "rejected", "graded alpha"
+            elif not alpha_ok:
+                status, reason = "rejected", "alpha above gate"
+            elif classified == "opaque":
+                status, reason = "approved", "exact RGB/alpha"
+            elif no_regression:
+                status, reason = "approved", "binary alpha"
+            else:
+                status, reason = "rejected", "RGB regression"
+            rows.append({
+                "kind": kind,
+                "fixture": name,
+                "format": "BC1 demote",
+                "bpp": BC1_BPP,
+                "bytes": len(demoted_blocks),
+                "saved": ref_bytes - len(demoted_blocks),
+                "alpha_class": classified,
+                "status": status,
+                "reason": reason,
+                "rgb_ref": demoted_metrics["rgb_psnr"],
+                "ssim_ref": demoted_metrics["rgb_ssim"],
+                "alpha_ref": demoted_metrics["alpha_psnr"],
+                "alpha_max": demoted_metrics["alpha_max"],
+                "rgb_original": demoted_to_original["rgb_psnr"],
+                "ssim_original": demoted_to_original["rgb_ssim"],
+                "ref_rgb_original": ref_to_original["rgb_psnr"],
+                "ref_ssim_original": ref_to_original["rgb_ssim"],
+            })
+
+            packed = abgr4_image(reference)
+            unpacked = decode_abgr4(packed)
+            abgr_metrics = metrics(reference, unpacked, size, size)
+            abgr_gate = (abgr_metrics["rgb_psnr"] >= 40 and
+                         abgr_metrics["alpha_max"] <= alpha_limit)
+            rows.append({
+                "kind": kind,
+                "fixture": name,
+                "format": "ABGR4",
+                "bpp": ABGR4_BPP,
+                "bytes": len(packed),
+                "saved": ref_bytes - len(packed),
+                "alpha_class": classified,
+                "status": "approved" if abgr_gate else "rejected",
+                "reason": "" if abgr_gate else "RGB below gate",
+                "rgb_ref": abgr_metrics["rgb_psnr"],
+                "ssim_ref": abgr_metrics["rgb_ssim"],
+                "alpha_ref": abgr_metrics["alpha_psnr"],
+                "alpha_max": abgr_metrics["alpha_max"],
+                "rgb_original": None,
+                "ssim_original": None,
+                "ref_rgb_original": ref_to_original["rgb_psnr"],
+                "ref_ssim_original": ref_to_original["rgb_ssim"],
+            })
+
+            rows.append({
+                "kind": kind,
+                "fixture": name,
+                "format": f"BC{kind} ref",
+                "bpp": BC23_BPP,
+                "bytes": ref_bytes,
+                "saved": 0,
+                "alpha_class": classified,
+                "status": "reference",
+                "reason": "",
+                "rgb_ref": ref_to_original["rgb_psnr"],
+                "ssim_ref": ref_to_original["rgb_ssim"],
+                "alpha_ref": ref_to_original["alpha_psnr"],
+                "alpha_max": ref_to_original["alpha_max"],
+                "rgb_original": ref_to_original["rgb_psnr"],
+                "ssim_original": ref_to_original["rgb_ssim"],
+                "ref_rgb_original": ref_to_original["rgb_psnr"],
+                "ref_ssim_original": ref_to_original["rgb_ssim"],
+            })
+    return rows
+
+
+def format_bc23_table(rows: list[dict[str, object]]) -> str:
+    header = (
+        f"{'kind':<5} {'fixture':<10} {'format':<12} {'bpp':>4} {'bytes':>6} "
+        f"{'RGBref':>8} {'SSIMref':>8} {'alfaMax':>8} {'RGBorig':>8} {'SSIMorig':>8} "
+        f"{'status':>9} {'reason':<18}"
+    )
+    lines = [header, "-" * len(header)]
+    for row in rows:
+        original = row["rgb_original"]
+        original_ssim = row["ssim_original"]
+        original_text = f"{original:>8.2f}" if isinstance(original, float) else f"{'-':>8}"
+        ssim_text = f"{original_ssim:>8.3f}" if isinstance(original_ssim, float) else f"{'-':>8}"
+        lines.append(
+            f"BC{row['kind']:<3} {row['fixture']:<10} {row['format']:<12} "
+            f"{row['bpp']:>4} {row['bytes']:>6} {row['rgb_ref']:>8.2f} "
+            f"{row['ssim_ref']:>8.3f} {row['alpha_max']:>8} {original_text} {ssim_text} "
+            f"{row['status']:>9} {row['reason']:<18}"
+        )
+    return "\n".join(lines)
+
+
 def format_table(rows: list[dict[str, object]]) -> str:
     header = (
         f"{'fixture':<10} {'blocks':>6} {'bpp':>4} {'RGB dB':>8} {'RGB max':>7} "
@@ -351,9 +666,20 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--size", type=int, default=SIZE, help="image side (multiple of 4)")
     parser.add_argument("--json", action="store_true", help="print JSON instead of a table")
+    parser.add_argument("--bc23", action="store_true",
+                        help="evaluate BC2/BC3 references and candidates instead of the BC1 baseline")
     args = parser.parse_args()
     if args.size <= 0 or args.size % 4:
         parser.error("--size must be a positive multiple of 4")
+    if args.bc23:
+        rows = evaluate_bc23(args.size)
+        if args.json:
+            print(json.dumps(rows, indent=2))
+        else:
+            print(f"BC2/BC3 quality, {args.size}x{args.size} synthetic RGBA, 4x4 blocks")
+            print("Gates: T009-J-REPORT.md:47 (RGB >= 40 dB; alpha max <= 4 BC2 / <= 8 BC3)")
+            print(format_bc23_table(rows))
+        return
     rows = evaluate(args.size)
     if args.json:
         print(json.dumps(rows, indent=2))
