@@ -134,7 +134,7 @@ BC3  leaves   64 1        inf   0   0   55.47   1        0       inf   0
 - **Slices:** 2 slices dão os mesmos números (a cadeia é por bloco).
 - **Atualização parcial:** um retângulo de 2×1 blocos em (1,1) foi
   transcodificado e só os dois blocos alvo mudaram: `PASS`.
-- **Custo:** 531 MPix/s para fix + BC1→ASTC (1024×1024 ×16, host).
+- **Custo:** 475–531 MPix/s para fix + BC1→ASTC (1024×1024 ×16, host).
 - **Memória final:** ASTC 4×4 = 16 B por bloco = **1 B/texel (8 bpp)**. O
   fallback atual do A16 decodifica BC2/BC3 para **RGBA8 = 4 B/texel
   (32 bpp)**; a cadeia dá **4:1** contra essa baseline real. O BC1 compacto
@@ -153,7 +153,7 @@ BC3  leaves   64 1        inf   0   0   55.47   1        0       inf   0
   termina em ASTC 4×4 (1 B/texel, 8 bpp), uma redução de **4:1**. Ela iguala o
   BC1 compacto (mesmo destino de 8 bpp) e preserva a fidelidade: RGB
   54,98–61,93 dB, erro máximo 1, alfa 0; mips 64→8, slices 1/2 e retângulo
-  parcial 2×1 passam; transcode 531 MPix/s no host. Contra BC2/BC3 nativo seria
+  parcial 2×1 passam; transcode 475–531 MPix/s no host. Contra BC2/BC3 nativo seria
   8 bpp, mas o A16 não tem esse caminho; a baseline de memória é o RGBA8 atual.
 - **Reprovado:** alfa binário (folhagem, RGB −1,44 dB), alfa graduado
   (texto, erro 85/97), ABGR4 16 bpp e ASTC 4×4 direto.
@@ -186,6 +186,6 @@ BC3  leaves   64 1        inf   0   0   55.47   1        0       inf   0
   elegibilidade por textura precisa valer para todos.
 - O encoder de referência é sintético e simples; os números comparam formatos,
   não o encoder do jogo.
-- O custo de 531 MPix/s é do host; o A16 e o staging não foram medidos.
+- O custo de 475–531 MPix/s é do host; o A16 e o staging não foram medidos.
 - Nada aqui foi habilitado no runtime. O BC1 compacto (T009-I) permanece
   intacto.
