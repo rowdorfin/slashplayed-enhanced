@@ -23,17 +23,26 @@ struct sp_alloc_block {
     bool resizing;
 };
 
+// One padded counter per thread, so misaligned frees do not bounce a shared
+// cacheline between cores. Slots are reused round-robin past 64 threads.
+enum { SP_ALLOC_FREE_SLOTS = 64 };
+struct sp_alloc_free_slot {
+    _Atomic uint64_t count;
+    char pad[64 - sizeof(uint64_t)];
+};
+
 // Callers serialize access. Zero-filled storage is ready for use.
 struct sp_alloc_tracker {
     struct sp_alloc_block blocks[SP_ALLOC_BLOCKS];
     struct sp_alloc_site sites[SP_ALLOC_SITES];
     uint64_t live, vm_live, dropped, phantom, generation;
     // Coverage counters, updated only on paths that are already tracked.
-    // `free_skipped` is atomic because the wrapper filters misaligned frees
-    // before taking the lock; every other counter sits under that lock.
+    // The skipped-free count lives in per-thread slots because its wrapper
+    // path runs before the lock; the dump sums them.
+    struct sp_alloc_free_slot free_slots[SP_ALLOC_FREE_SLOTS];
+    _Atomic unsigned next_free_slot;
     uint64_t free_calls, free_matched, free_ignored;
     uint64_t reallocs, reused, replaced;
-    _Atomic uint64_t free_skipped;
     unsigned used, vm_blocks, sites_used;
 };
 
@@ -64,6 +73,8 @@ struct sp_alloc_block sp_alloc_find(const struct sp_alloc_tracker *, uintptr_t);
 bool sp_alloc_free_block(struct sp_alloc_tracker *, uintptr_t address, uint64_t now);
 // A free the wrapper skipped before locking: its pointer is not page-aligned.
 void sp_alloc_skip_free(struct sp_alloc_tracker *);
+// Sum of the per-thread skipped-free slots; call at dump time, not per free.
+uint64_t sp_alloc_free_skipped(const struct sp_alloc_tracker *);
 struct sp_alloc_block sp_alloc_realloc_begin(struct sp_alloc_tracker *, uintptr_t);
 void sp_alloc_realloc_end(struct sp_alloc_tracker *, struct sp_alloc_block, bool success, uint64_t now);
 void sp_alloc_add(struct sp_alloc_tracker *, uintptr_t, uint64_t size, uint64_t usable,

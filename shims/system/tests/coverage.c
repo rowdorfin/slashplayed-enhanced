@@ -59,7 +59,7 @@ static void skipped_free(void) {
     wrapper_frees(aligned);
     for (unsigned i = 0; i < 3; i++) assert(!wrapper_frees(misaligned[i]));
     assert(tracker.free_calls == 1 && tracker.free_matched == 1);
-    assert(tracker.free_ignored == 0 && atomic_load(&tracker.free_skipped) == 3);
+    assert(tracker.free_ignored == 0 && sp_alloc_free_skipped(&tracker) == 3);
     // A skipped free leaves the record; the truth ledger already dropped all four.
     report("a) skipped free", (int64_t)tracker.live, 0);
     assert(tracker.live == 3 * size);
@@ -137,7 +137,7 @@ int main(void) {
            " freeSkipped=%" PRIu64 " reallocs=%" PRIu64 " reused=%" PRIu64 " replaced=%" PRIu64
            " blocks=%u/%u sites=%u/%u\n",
            tracker.free_calls, tracker.free_matched, tracker.free_ignored,
-           atomic_load(&tracker.free_skipped), tracker.reallocs, tracker.reused,
+           sp_alloc_free_skipped(&tracker), tracker.reallocs, tracker.reused,
            tracker.replaced, tracker.used, SP_ALLOC_BLOCKS, tracker.sites_used, SP_ALLOC_SITES);
     puts("allocation coverage model passed");
     return 0;
