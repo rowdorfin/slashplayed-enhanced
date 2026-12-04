@@ -7,5 +7,8 @@ compare top-level fields of two session objects. The comparison records missing
 fields separately from fields whose value is null.
 
 Run tests with `python3 -m unittest discover -s tools/devicelab`.
-This skeleton does not connect to a device, install kits, or collect logs.
+`list-devices` and `identify IDENTIFIER` use the optional pymobiledevice3
+async API, imported only when needed; a missing package is reported as unavailable.
+The adapter is tested with a simulated API and has not been tested on hardware.
+Kit installation and log collection are not implemented.
 USB, JIT, and remote control remain unvalidated on physical hardware.

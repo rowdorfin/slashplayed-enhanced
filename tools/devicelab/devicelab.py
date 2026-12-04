@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Offline device lab skeleton; the mock backend does not connect to hardware."""
 import argparse
+import asyncio
 import json
 from pathlib import Path
+from adapters import PyMobileDevice3Adapter, UnavailableError
 
 
 def read_object(path):
@@ -44,6 +46,9 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     identity = commands.add_parser("identify-mock", help="read mock identity from JSON")
     identity.add_argument("fixture")
+    commands.add_parser("list-devices", help="list devices using pymobiledevice3")
+    real_identity = commands.add_parser("identify", help="identify a device using pymobiledevice3")
+    real_identity.add_argument("identifier")
     diff = commands.add_parser("compare", help="compare two JSON session objects")
     diff.add_argument("before")
     diff.add_argument("after")
@@ -52,10 +57,16 @@ def main():
         if args.command == "identify-mock":
             result = {"backend": "mock", "hardware_validation": "not validated",
                       "device": identify(MockBackend(read_object(args.fixture)))}
+        elif args.command == "list-devices":
+            result = {"devices": asyncio.run(PyMobileDevice3Adapter().list_devices()),
+                      "hardware_validation": "not validated"}
+        elif args.command == "identify":
+            result = {"device": asyncio.run(PyMobileDevice3Adapter().identify(args.identifier)),
+                      "hardware_validation": "not validated"}
         else:
             result = compare(read_object(args.before), read_object(args.after))
         print(json.dumps(result, indent=2, ensure_ascii=False))
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, UnavailableError) as error:
         parser.exit(2, f"error: {error}\n")
 
 
