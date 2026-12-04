@@ -271,6 +271,11 @@ click(picker, "Usar seleção")
 click(editor, "Aplicar")
 assert(saved.sets[2].text == "6:4,8:11")
 assert(first:GetAttribute("action") == 148 and second:GetAttribute("action") == 179 and not hud.children[3]:IsShown())
+assert(editor:IsShown())
+icons = {}
+fire("ACTIONBAR_SLOT_CHANGED", 148)
+assert((icons[148] or 0) >= 1 and first.icon:GetTexture() == 1148,
+    "visible action must refresh while the editor is open")
 
 local overlay
 for _, frame in ipairs(UIParent.children) do
@@ -488,6 +493,7 @@ click(editor, "iPhone MMORPG")
 click(editor, "Mover botões")
 assert(overlay and overlay:IsShown() and not editor:IsShown())
 local proxy = findChild(overlay, "1")
+local otherProxy = findChild(overlay, "2")
 local canvas, toolbar = overlay.children[1], overlay.children[2]
 click(overlay, "1")
 local scale = hud:GetScale()
@@ -498,6 +504,18 @@ proxy.scripts.OnDragStart(proxy)
 proxy.point[5] = proxy.point[5] + 4 * scale
 proxy.scripts.OnDragStop(proxy)
 assert(math.abs(SPTouchHUDCharDB.positions[1][2] - 36) < 0.001)
+proxy.point[5] = proxy.point[5] + 20 * scale
+proxy.scripts.OnDragStop(proxy)
+assert(math.abs(SPTouchHUDCharDB.positions[1][2] - 36) < 0.001,
+    "duplicate drag stop must not move the button")
+-- Interleaved drag callbacks are only a Lua-level approximation, not UIKit touches.
+proxy.scripts.OnDragStart(proxy)
+otherProxy.scripts.OnDragStart(otherProxy)
+proxy.scripts.OnDragStop(proxy)
+assert(math.abs(SPTouchHUDCharDB.positions[1][2] - 36) < 0.001,
+    "stale drag stop must not move the first button")
+otherProxy.scripts.OnDragStop(otherProxy)
+click(overlay, "1")
 click(toolbar, "Maior")
 assert(first:GetWidth() == 52 and SPTouchHUDCharDB.positions[1][3] == 46)
 cursorX, cursorY = 0, 0

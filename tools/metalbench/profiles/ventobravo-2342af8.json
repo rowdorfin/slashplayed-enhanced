@@ -1,0 +1,9 @@
+{
+  "source": "work-t009k/logs/2342af8-spconsole.log, logan metal summary",
+  "textures_created": 5414,
+  "texture_frees": 2032,
+  "staging_peak_bytes": 111794128,
+  "seed": 2342,
+  "synthetic_texture_sides": [32, 64, 128],
+  "note": "Texture dimensions and event ordering are synthetic, not recovered from the summary."
+}
