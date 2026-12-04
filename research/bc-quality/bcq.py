@@ -14,10 +14,10 @@ baseline, not a production encoder.
 Usage:
     python3 research/bc-quality/bcq.py [--size 64] [--json]
 
-Output: one row per synthetic image with RGB and alpha PSNR, maximum channel
-error, and encode throughput.  PSNR is computed on 8-bit values; RGB is only
-over texels the reference considers visible (alpha >= 128), because BC1
-punch-through has no meaningful RGB in transparent texels.
+Output: one row per synthetic image with RGB and alpha PSNR/SSIM, maximum
+channel error, and encode throughput.  PSNR and SSIM are computed on 8-bit
+values; RGB uses only texels the reference considers visible (alpha >= 128),
+because BC1 punch-through has no meaningful RGB in transparent texels.
 """
 
 from __future__ import annotations
@@ -231,9 +231,46 @@ def fixtures(size: int = SIZE) -> dict[str, bytearray]:
     return images
 
 
+def _ssim_channel(reference: bytes | bytearray, decoded: bytes | bytearray,
+                  width: int, height: int, channel: int, visible_only: bool) -> float:
+    """Mean 8x8-window SSIM for one RGBA channel.
+
+    With visible_only, a window counts only when every reference texel has
+    alpha >= 128; RGB in punch-through transparent texels is not meaningful.
+    """
+    c1 = (0.01 * 255.0) ** 2
+    c2 = (0.03 * 255.0) ** 2
+    total = 0.0
+    windows = 0
+    for by in range(0, height - 7, 8):
+        for bx in range(0, width - 7, 8):
+            values_ref = []
+            values_dec = []
+            for y in range(by, by + 8):
+                for x in range(bx, bx + 8):
+                    i = (y * width + x) * 4
+                    if visible_only and reference[i + 3] < 128:
+                        continue
+                    values_ref.append(reference[i + channel])
+                    values_dec.append(decoded[i + channel])
+            if len(values_ref) < 8:
+                continue
+            mean_ref = sum(values_ref) / len(values_ref)
+            mean_dec = sum(values_dec) / len(values_dec)
+            var_ref = sum((v - mean_ref) ** 2 for v in values_ref) / len(values_ref)
+            var_dec = sum((v - mean_dec) ** 2 for v in values_dec) / len(values_dec)
+            covariance = sum((a - mean_ref) * (b - mean_dec)
+                             for a, b in zip(values_ref, values_dec)) / len(values_ref)
+            numerator = (2 * mean_ref * mean_dec + c1) * (2 * covariance + c2)
+            denominator = (mean_ref ** 2 + mean_dec ** 2 + c1) * (var_ref + var_dec + c2)
+            total += numerator / denominator
+            windows += 1
+    return total / windows if windows else math.nan
+
+
 def metrics(reference: bytes | bytearray, decoded: bytes | bytearray,
             width: int, height: int) -> dict[str, float | int]:
-    """RGB PSNR over visible texels, alpha PSNR over all texels, max errors."""
+    """RGB PSNR/SSIM over visible texels, alpha PSNR/SSIM over all, max errors."""
     rgb_error = 0
     rgb_samples = 0
     rgb_max = 0
@@ -255,11 +292,14 @@ def metrics(reference: bytes | bytearray, decoded: bytes | bytearray,
         if ref_alpha in (0, 255):
             mask_max = max(mask_max, delta)
         alpha_samples += 1
+    rgb_ssim = [_ssim_channel(reference, decoded, width, height, c, True) for c in range(3)]
     return {
         "rgb_psnr": _psnr(rgb_error, rgb_samples),
         "rgb_max": rgb_max,
+        "rgb_ssim": sum(rgb_ssim) / 3,
         "alpha_psnr": _psnr(alpha_error, alpha_samples),
         "alpha_max": alpha_max,
+        "alpha_ssim": _ssim_channel(reference, decoded, width, height, 3, False),
         "mask_max": mask_max,
     }
 
@@ -293,14 +333,15 @@ def evaluate(size: int = SIZE) -> list[dict[str, object]]:
 def format_table(rows: list[dict[str, object]]) -> str:
     header = (
         f"{'fixture':<10} {'blocks':>6} {'bpp':>4} {'RGB dB':>8} {'RGB max':>7} "
-        f"{'alfa dB':>8} {'alfa max':>8} {'mask max':>8} {'MPix/s':>7}"
+        f"{'RGB SSIM':>9} {'alfa dB':>8} {'alfa max':>8} {'alfa SSIM':>9} "
+        f"{'mask max':>8} {'MPix/s':>7}"
     )
     lines = [header, "-" * len(header)]
     for row in rows:
         lines.append(
             f"{row['fixture']:<10} {row['blocks']:>6} {row['bpp']:>4.0f} "
-            f"{row['rgb_psnr']:>8.2f} {row['rgb_max']:>7} "
-            f"{row['alpha_psnr']:>8.2f} {row['alpha_max']:>8} "
+            f"{row['rgb_psnr']:>8.2f} {row['rgb_max']:>7} {row['rgb_ssim']:>9.3f} "
+            f"{row['alpha_psnr']:>8.2f} {row['alpha_max']:>8} {row['alpha_ssim']:>9.3f} "
             f"{row['mask_max']:>8} {row['mps']:>7.2f}"
         )
     return "\n".join(lines)

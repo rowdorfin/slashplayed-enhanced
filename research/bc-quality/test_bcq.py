@@ -86,6 +86,23 @@ class MetricTests(unittest.TestCase):
         self.assertEqual(result["alpha_psnr"], math.inf)
         self.assertEqual(result["rgb_max"], 0)
         self.assertEqual(result["alpha_max"], 0)
+        # The image is smaller than one 8x8 SSIM window, so no window is
+        # scored; NaN is the explicit "not enough texels" value.
+        self.assertTrue(math.isnan(result["rgb_ssim"]))
+
+    def test_ssim_identical_and_degraded(self):
+        size = 16
+        rgba = bytearray(size * size * 4)
+        for i in range(size * size):
+            rgba[i * 4:i * 4 + 4] = bytes([80, 120, 160, 255])
+        self.assertAlmostEqual(
+            bcq.metrics(rgba, rgba, size, size)["rgb_ssim"], 1.0, places=6)
+        noisy = bytearray(rgba)
+        for i in range(0, len(noisy), 4):
+            noisy[i] = (noisy[i] + 60) % 256
+        degraded = bcq.metrics(rgba, noisy, size, size)
+        self.assertLess(degraded["rgb_ssim"], 1.0)
+        self.assertGreater(degraded["rgb_ssim"], 0.0)
 
     def test_known_error(self):
         reference = bytes([0, 0, 0, 255]) * 4
