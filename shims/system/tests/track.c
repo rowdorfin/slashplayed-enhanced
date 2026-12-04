@@ -141,7 +141,7 @@ static void coverage_counters(void) {
     // Misaligned frees never reach the lock.
     sp_alloc_skip_free(&t);
     sp_alloc_skip_free(&t);
-    assert(atomic_load(&t.free_skipped) == 2);
+    assert(sp_alloc_free_skipped(&t) == 2);
     // A record still live at a new allocation's address is a skipped free.
     sp_alloc_add(&t, 0x3000, 262144, 262144, SP_HEAP, pc, 1, 4, 0, false);
     sp_alloc_add(&t, 0x3000, 524288, 524288, SP_HEAP, pc, 1, 5, 0, false);
@@ -265,10 +265,37 @@ static void *dump(void *unused) {
     return NULL;
 }
 
+static atomic_uint skip_ready, skip_go;
+
+static void *skipper(void *arg) {
+    unsigned count = (unsigned)(uintptr_t)arg;
+    atomic_fetch_add(&skip_ready, 1);
+    while (!atomic_load(&skip_go)) {}
+    for (unsigned i = 0; i < count; i++) sp_alloc_skip_free(&tracker);
+    return NULL;
+}
+
+// Each thread lands in its own padded slot; the dump sum must stay exact
+// under TSan and across slot reuse.
+static void concurrent_skips(void) {
+    enum { threads = 4, each = 10000 };
+    uint64_t before = sp_alloc_free_skipped(&tracker);
+    pthread_t ids[threads];
+    atomic_store(&skip_ready, 0);
+    atomic_store(&skip_go, 0);
+    for (unsigned i = 0; i < threads; i++)
+        assert(!pthread_create(&ids[i], NULL, skipper, (void *)(uintptr_t)each));
+    while (atomic_load(&skip_ready) < threads) {}
+    atomic_store(&skip_go, 1);
+    for (unsigned i = 0; i < threads; i++) assert(!pthread_join(ids[i], NULL));
+    assert(sp_alloc_free_skipped(&tracker) == before + threads * each);
+}
+
 int main(void) {
     site5_cases();
     site_capacity_cases();
     coverage_counters();
+    concurrent_skips();
     cases();
     stack_cases();
     vmstat_cases();

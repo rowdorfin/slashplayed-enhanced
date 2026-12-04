@@ -472,7 +472,7 @@ static void sp_alloc_dump(const char *reason, bool warning) {
     uint64_t free_calls = sp_alloc_tracker->free_calls;
     uint64_t free_matched = sp_alloc_tracker->free_matched;
     uint64_t free_ignored = sp_alloc_tracker->free_ignored;
-    uint64_t free_skipped = atomic_load_explicit(&sp_alloc_tracker->free_skipped, memory_order_relaxed);
+    uint64_t free_skipped = sp_alloc_free_skipped(sp_alloc_tracker);
     uint64_t reallocs = sp_alloc_tracker->reallocs;
     uint64_t reused = sp_alloc_tracker->reused, replaced = sp_alloc_tracker->replaced;
     unsigned blocks_used = sp_alloc_tracker->used, sites_used = sp_alloc_tracker->sites_used;

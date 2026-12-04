@@ -21,3 +21,7 @@ echo 'allocation tracker TSan passed'
   -o "$tmp/coverage"
 ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=0} UBSAN_OPTIONS=halt_on_error=1 "$tmp/coverage"
 echo 'allocation coverage model passed'
+
+# Cost of the skipped-free counter: shared atomic vs per-thread slots.
+"$cc" "${common[@]}" -O2 bench_freecounter.c ../spalloctrack.c -o "$tmp/freecounter"
+"$tmp/freecounter"

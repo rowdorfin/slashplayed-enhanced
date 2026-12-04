@@ -1,4 +1,5 @@
 #include "spalloctrack.h"
+#include <pthread.h>
 #include <string.h>
 
 static uint64_t mix(uint64_t x) {
@@ -163,8 +164,30 @@ bool sp_alloc_free_block(struct sp_alloc_tracker *t, uintptr_t address, uint64_t
     return true;
 }
 
+static pthread_key_t sp_alloc_free_key;
+static pthread_once_t sp_alloc_free_once = PTHREAD_ONCE_INIT;
+static void sp_alloc_free_key_init(void) { pthread_key_create(&sp_alloc_free_key, NULL); }
+
 void sp_alloc_skip_free(struct sp_alloc_tracker *t) {
-    atomic_fetch_add_explicit(&t->free_skipped, 1, memory_order_relaxed);
+    // The per-thread slot index rides in thread-specific storage as an
+    // index+1, not a pointer, so it stays valid if a caller uses another
+    // tracker (the tests do) and cannot dangle when a thread exits.
+    pthread_once(&sp_alloc_free_once, sp_alloc_free_key_init);
+    uintptr_t stored = (uintptr_t)pthread_getspecific(sp_alloc_free_key);
+    unsigned index;
+    if (!stored) {
+        index = atomic_fetch_add_explicit(&t->next_free_slot, 1, memory_order_relaxed) %
+                SP_ALLOC_FREE_SLOTS;
+        pthread_setspecific(sp_alloc_free_key, (void *)(uintptr_t)(index + 1));
+    } else index = (unsigned)stored - 1;
+    atomic_fetch_add_explicit(&t->free_slots[index].count, 1, memory_order_relaxed);
+}
+
+uint64_t sp_alloc_free_skipped(const struct sp_alloc_tracker *t) {
+    uint64_t total = 0;
+    for (unsigned i = 0; i < SP_ALLOC_FREE_SLOTS; i++)
+        total += atomic_load_explicit(&t->free_slots[i].count, memory_order_relaxed);
+    return total;
 }
 
 bool sp_alloc_rate(uint64_t previous, uint64_t live, uint64_t elapsed_ns, uint64_t bytes_per_second) {
