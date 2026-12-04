@@ -80,12 +80,17 @@ a borda não é múltipla de 4.
    no iPad (T009-J/HANDOFF). Não é deste marco.
 7. **Demover BC2/BC3 opacos para BC1 (marco 2.2).** A baseline real do A16 é
    o fallback atual: BC2/BC3 são decodificados para **RGBA8 = 4 B/texel
-   (32 bpp)**. Com o conserto por bloco, a metade de cor vira BC1 e segue para
-   ASTC 4×4 = 1 B/texel (8 bpp), uma redução de **4:1** contra o RGBA8 atual.
-   É o mesmo destino do BC1 compacto, então a cadeia iguala o BC1 compacto e
-   não é melhor que ele; contra BC2/BC3 nativo seria 8 bpp, mas o A16 não tem
-   BC nativo. A elegibilidade opaca e o volume real continuam pendentes
-   (`SP_BC_HIST bc=132..135`). Ver `research/bc-quality/README.md`.
+   (32 bpp)** (`docs/T009-J-REPORT.md:12`). Com o conserto por bloco, a metade
+   de cor vira BC1 e segue para ASTC 4×4 = 1 B/texel (8 bpp): **75% de economia
+   por textura opaca elegível**. No log 2342af8, 09:15:17, `SP_BC_HIST` soma
+   bc=132 com 137 vivas e 14,0 MiB lógicos, e bc=134 com 675 vivas e 131,3 MiB
+   lógicos: 145,3 MiB. Se todas fossem opacas, 145,3 ÷ 4 = 36,3 MiB, um teto
+   teórico de **~109 MiB (75%)**; a fração opaca não é conhecida e BC3 costuma
+   ter alfa, então isso não foi comprovado fisicamente. O destino é o mesmo
+   ASTC 4×4 de 8 bpp do BC1 compacto: a cadeia iguala o BC1 compacto por
+   textura e estende o caminho para BC2/BC3 opacos, que hoje ficam em RGBA8.
+   Status: aprovado offline como pesquisa (condicional). Ver
+   `research/bc-quality/README.md`.
 8. **Pool de staging.** Já medido e rejeitado na T009-CDE (+60 MiB). Não
    repetir.
 

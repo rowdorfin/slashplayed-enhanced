@@ -142,19 +142,35 @@ BC3  leaves   64 1        inf   0   0   55.47   1        0       inf   0
   que ele). Contra BC2/BC3 nativo seria 8 bpp, mas o A16 não tem BC nativo —
   essa não é a baseline de memória do aparelho.
 
+### Teto de memória no log 2342af8
+
+`SP_BC_HIST` em 09:15:17: bc=132 com 137 vivas e 14,0 MiB lógicos; bc=134 com
+675 vivas e 131,3 MiB lógicos; total 145,3 MiB. A 4:1, isso vira 36,3 MiB, uma
+economia de **~109 MiB (75%)** se **todas** as texturas fossem opacas. É um
+teto teórico: o log não diz quantas são opacas e BC3 costuma ter alfa. Nada foi
+medido no aparelho.
+
 ## Decisão
 
 - **BC1 demotion: APROVADO COM conserto por bloco** para texturas opacas; o
   RGB fica idêntico ao BC2/BC3 e o alfa é 255. Sem o conserto, blocos com
   `c0 <= c1` corrompem.
-- **Cadeia completa: APROVADA como economia contra a baseline real do A16,
-  condicionada ao conserto e à elegibilidade.** O A16 não tem BC nativo e o
-  fallback atual decodifica BC2/BC3 para RGBA8 (4 B/texel, 32 bpp); a cadeia
-  termina em ASTC 4×4 (1 B/texel, 8 bpp), uma redução de **4:1**. Ela iguala o
-  BC1 compacto (mesmo destino de 8 bpp) e preserva a fidelidade: RGB
-  54,98–61,93 dB, erro máximo 1, alfa 0; mips 64→8, slices 1/2 e retângulo
-  parcial 2×1 passam; transcode 475–531 MPix/s no host. Contra BC2/BC3 nativo seria
-  8 bpp, mas o A16 não tem esse caminho; a baseline de memória é o RGBA8 atual.
+- **Cadeia completa: APROVADO offline como pesquisa (condicional).** O A16 não
+  tem BC nativo e o fallback atual decodifica BC2/BC3 para RGBA8 (4 B/texel,
+  32 bpp); a cadeia termina em ASTC 4×4 (1 B/texel, 8 bpp), **75% de economia
+  por textura opaca elegível**. Fidelidade: RGB 54,98–61,93 dB, erro máximo 1,
+  alfa 0; mips 64→8, slices 1/2 e retângulo parcial 2×1 passam; transcode
+  475–531 MPix/s no host. A fração de BC2/BC3 realmente opaca não é conhecida;
+  o ganho físico não foi medido.
+- **Comparação com o BC1 compacto atual:** o destino é o mesmo ASTC 4×4 de
+  8 bpp. A cadeia não é melhor que o BC1 compacto por textura; ela estende o
+  mesmo caminho para BC2/BC3 opacos, que hoje ficam em RGBA8 e não usam esse
+  compacto.
+- **Teto teórico (log 2342af8, 09:15:17):** `SP_BC_HIST` soma bc=132 com 137
+  vivas e 14,0 MiB lógicos, e bc=134 com 675 vivas e 131,3 MiB lógicos:
+  145,3 MiB no total. Se todas fossem opacas, 145,3 ÷ 4 = 36,3 MiB, uma
+  economia de **~109 MiB (75%)**. É teto, não medição: o log não diz quantas
+  são opacas e BC3 costuma ter alfa.
 - **Reprovado:** alfa binário (folhagem, RGB −1,44 dB), alfa graduado
   (texto, erro 85/97), ABGR4 16 bpp e ASTC 4×4 direto.
 
