@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import json
+import subprocess
 from pathlib import Path
 from adapters import PyMobileDevice3Adapter, UnavailableError
 from sessions import collect_session
@@ -58,6 +59,14 @@ def main():
     collect.add_argument("session")
     collect.add_argument("--root", default=".")
     collect.add_argument("--seconds", type=int, default=5)
+    install = commands.add_parser("install-kit", help="prepare or run Companion installation")
+    install.add_argument("--kit", required=True)
+    install.add_argument("--udid")
+    install.add_argument("--apple-id")
+    install.add_argument("--companion", default="slashplayed-companion")
+    mode = install.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true")
+    mode.add_argument("--execute", action="store_true")
     diff = commands.add_parser("compare", help="compare two JSON session objects")
     diff.add_argument("before")
     diff.add_argument("after")
@@ -79,6 +88,15 @@ def main():
             path = asyncio.run(collect_session(PyMobileDevice3Adapter(), args.root, args.identifier,
                                                args.commit, args.session, args.seconds))
             result = {"session": str(path), "hardware_validation": "not validated"}
+        elif args.command == "install-kit":
+            command = [args.companion, "install", "--kit", args.kit]
+            for flag, value in (("--udid", args.udid), ("--apple-id", args.apple_id)):
+                if value is not None:
+                    command.extend([flag, value])
+            if args.execute:
+                subprocess.run(command, check=True)
+            result = {"command": command, "mode": "executed" if args.execute else "dry-run",
+                      "hardware_validation": "not validated"}
         else:
             result = compare(read_object(args.before), read_object(args.after))
         print(json.dumps(result, indent=2, ensure_ascii=False))

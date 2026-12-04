@@ -16,6 +16,9 @@ streams syslog for five seconds by default, and pulls crash and Jetsam reports
 without deleting device reports. `--seconds` changes the duration and `--root`
 changes the session root. Collected diagnostics may contain personal data.
 Collection and service access are simulated in tests, not validated physically.
-Kit installation is not implemented: `apps/companion-a16` is absent in this
-checkout, so its command-line contract cannot yet be verified.
+`install-kit --kit PATH` prints the `slashplayed-companion install` command by
+default; pass `--execute` to run it. Optional `--udid`, `--apple-id`, and
+`--companion` select the device, account, and executable. Passwords are handled
+by the Companion, not Device Lab. Installation is not validated physically.
+This checkout's Companion has no `logs` command.
 USB, JIT, and remote control remain unvalidated on physical hardware.
