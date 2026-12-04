@@ -38,4 +38,7 @@ guard output.enumerated().allSatisfy({ $0.element == UInt8($0.offset % 251) }) e
     fputs("texture readback mismatch\n", stderr)
     exit(1)
 }
-print("Metal synthetic staging upload and readback passed on \(device.name)")
+let result: [String: Any] = ["device": device.name, "test": "staging_upload_readback",
+                             "status": "passed", "bytes": output.count]
+let json = try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
+print(String(decoding: json, as: UTF8.self))
