@@ -29,8 +29,8 @@ FIXTURE = """\
 09:00:00 SP_RESOLUTION requested=1280 physical=2360x1640 logical=1180x820 drawable=1280x890 renderScale=0.5 uiScale=unknown largestRT=640x445
 09:00:01 SP_MEM phys_footprint=104857600 resident_size=52428800 internal=50331648 compressed=0 deviceCurrentAllocatedSize=1048576 metalTracked=0
 09:00:02 SP_MALLOC inUse=50331648 allocated=52428800 blocks=1000
-09:00:03 SP_ALLOC_BIG bytes=33554432 tid=42 elapsedMs=10 kind=heap site=abc stack=guest+0x2cc854c,guest+0x1159c44
-09:00:04 SP_ALLOC_TOP reason=rate rank=live site=abc stack=guest+0x2cc854c,guest+0x1159c44 live=20971520 blocks=2 peak=20971520 peakBlocks=2 total=20971520 allocs=2 frees=0 reallocBytes=0 reallocs=0 meanLifetimeUs=0 firstTid=42 firstName="-" lastTid=42 lastName="TACT Task Thread" delta=20971520
+09:00:03 SP_ALLOC_BIG bytes=33554432 tid=42 elapsedMs=10 kind=heap site=abc stack=guest+0x1000,guest+0x2000
+09:00:04 SP_ALLOC_TOP reason=rate rank=live site=abc stack=guest+0x1000,guest+0x2000 live=20971520 blocks=2 peak=20971520 peakBlocks=2 total=20971520 allocs=2 frees=0 reallocBytes=0 reallocs=0 meanLifetimeUs=0 firstTid=42 firstName="-" lastTid=42 lastName="TACT Task Thread" delta=20971520
 09:00:05 SP_BC_FALLBACK summary textures=2 textureLive=2 textureLiveBytes=1048576 formats=130=2, compressed=1048576 decoded=4194304 stagingPeakBytes=8388608 pendingUploads=0 pendingBytes=0 inFlightUploads=0 inFlightBytes=0 dropped=0
 09:00:05 SP_BC_STAGING pending=8388608 inFlight=0 pendingPeak=16777216 atPeakPending=16777216 atPeakInFlight=4194304
 09:00:05 SP_BC_BATCH maxBytes=8388608 uploadsAtMaxBytes=2 maxUploads=2 meanUploadBytes=1024 allocationsBelow64KiB=3 paddingBytes=512
@@ -39,17 +39,20 @@ FIXTURE = """\
 09:00:07 SP_MEM phys_footprint=629145600 resident_size=200000000 internal=100000000 compressed=400000000 deviceCurrentAllocatedSize=300000000 metalTracked=200000000
 09:00:08 SP_MALLOC inUse=314572800 allocated=335544320 blocks=1200
 09:00:09 SP_MALLOC inUse=419430400 allocated=440401920 blocks=1400
-09:00:09 SP_ALLOC_TOP reason=rate rank=live site=def stack=guest+0x2cc854c,guest+0x1159c44 live=10485760 blocks=1 peak=10485760 peakBlocks=1 total=10485760 allocs=3 frees=1 reallocBytes=0 reallocs=0 meanLifetimeUs=0 firstTid=42 firstName="-" lastTid=42 lastName="TACT Task Thread" delta=10485760
-09:00:09 SP_ALLOC_TOP reason=rate rank=live site=ccc stack=guest+0x2cc854c,guest+0x9999999 live=4194304 blocks=1 peak=4194304 peakBlocks=1 total=4194304 allocs=1 frees=0 reallocBytes=0 reallocs=0 meanLifetimeUs=0 firstTid=42 firstName="-" lastTid=42 lastName="ThreadPool Low 0" delta=4194304
-09:00:09 SP_ALLOC_TOP reason=rate rank=live site=ddd stack=guest+0x2cc854c,guest+0x7777777 live=4194304 blocks=1 peak=4194304 peakBlocks=1 total=4194304 allocs=1 frees=0 reallocBytes=0 reallocs=0 meanLifetimeUs=0 firstTid=42 firstName="-" lastTid=42 lastName="Disk Queue 0" delta=4194304
+09:00:09 SP_ALLOC_TOP reason=rate rank=live site=def stack=guest+0x1000,guest+0x2000 live=10485760 blocks=1 peak=10485760 peakBlocks=1 total=10485760 allocs=3 frees=1 reallocBytes=0 reallocs=0 meanLifetimeUs=0 firstTid=42 firstName="-" lastTid=42 lastName="TACT Task Thread" delta=10485760
+09:00:09 SP_ALLOC_TOP reason=rate rank=live site=ccc stack=guest+0x1000,guest+0x3000 live=4194304 blocks=1 peak=4194304 peakBlocks=1 total=4194304 allocs=1 frees=0 reallocBytes=0 reallocs=0 meanLifetimeUs=0 firstTid=42 firstName="-" lastTid=42 lastName="ThreadPool Low 0" delta=4194304
+09:00:09 SP_ALLOC_TOP reason=rate rank=live site=ddd stack=guest+0x1000,guest+0x4000 live=4194304 blocks=1 peak=4194304 peakBlocks=1 total=4194304 allocs=1 frees=0 reallocBytes=0 reallocs=0 meanLifetimeUs=0 firstTid=42 firstName="-" lastTid=42 lastName="Disk Queue 0" delta=4194304
 09:00:10 SP_MEM phys_footprint=419430400 resident_size=180000000 internal=90000000 compressed=300000000 deviceCurrentAllocatedSize=250000000 metalTracked=150000000
+09:00:10 [sp:AppKit] SP_VM_TAGS phase=periodic warning=0 ms=10.00 regions=100 complete=1 kr=1 MiB(total/dirty/swapped) MALLOC_LARGE(3)=192.00/100.00/92.00 MALLOC_SMALL(2)=10.00/5.00/5.00
+09:00:10 [sp:AppKit] SP_MALLOC_ZONES phase=periodic warning=0 kr=0 zones=1 (inUse/allocated/blocks) #0(DefaultMallocZone)=256000000/260000000/1000
 09:00:10 SP_BC_STAGING pending=0 inFlight=0 pendingPeak=16777216 atPeakPending=16777216 atPeakInFlight=4194304
 09:00:11 [sp:AppKit] lifecycle: MEMORY WARNING | footprint 400 MB (peak 600), 600 MB left | thermal nominal
 09:00:11 [sp:AppKit] SP_MEM_PRESSURE source=UIKit level=warn warnings=1 phys_footprint=419430400
-09:00:11 SP_ALLOC_TOP reason=warning rank=live site=ccc stack=guest+0x2cc854c,guest+0x9999999 live=16777216 blocks=1 peak=16777216 peakBlocks=1 total=16777216 allocs=2 frees=0 reallocBytes=0 reallocs=0 meanLifetimeUs=0 firstTid=42 firstName="-" lastTid=42 lastName="ThreadPool Low 0" delta=12582912
-09:00:11 SP_ALLOC_TOP reason=warning rank=live site=ddd stack=guest+0x2cc854c,guest+0x7777777 live=0 blocks=0 peak=4194304 peakBlocks=1 total=4194304 allocs=1 frees=1 reallocBytes=0 reallocs=0 meanLifetimeUs=100 firstTid=42 firstName="-" lastTid=42 lastName="Disk Queue 0" delta=-4194304
+09:00:11 SP_ALLOC_TOP reason=warning rank=live site=ccc stack=guest+0x1000,guest+0x3000 live=16777216 blocks=1 peak=16777216 peakBlocks=1 total=16777216 allocs=2 frees=0 reallocBytes=0 reallocs=0 meanLifetimeUs=0 firstTid=42 firstName="-" lastTid=42 lastName="ThreadPool Low 0" delta=12582912
+09:00:11 SP_ALLOC_TOP reason=warning rank=live site=ddd stack=guest+0x1000,guest+0x4000 live=0 blocks=0 peak=4194304 peakBlocks=1 total=4194304 allocs=1 frees=1 reallocBytes=0 reallocs=0 meanLifetimeUs=100 firstTid=42 firstName="-" lastTid=42 lastName="Disk Queue 0" delta=-4194304
 09:00:11 SP_ALLOC_COVER reason=warning tracked=209715200 trackedHeap=209715200 trackedVM=0 mallocLarge=201326592 zoneInUse=268435456 sampled=1 dropped=2 phantom=1
 09:00:12 SP_MEM phys_footprint=838860800 resident_size=250000000 internal=100000000 compressed=500000000 deviceCurrentAllocatedSize=400000000 metalTracked=300000000
+09:00:12 SP_ALLOC_COVER reason=warning tracked=209715200 trackedHeap=209715200 trackedVM=0 mallocLarge=201326592 zoneInUse=268435456 sampled=1 dropped=2 phantom=1
 """
 
 
@@ -140,7 +143,7 @@ class SummaryTests(unittest.TestCase):
     def test_callsites_group_by_stack_and_classify_trend(self) -> None:
         summary = logan.summarize(self.records)
         sites = {site["stack"][1]: site for site in summary["callsites"]}
-        released = sites["guest+0x1159c44"]
+        released = sites["guest+0x2000"]
         self.assertEqual(released["site_hashes"], ["abc", "def"])
         self.assertEqual(released["first_live_bytes"], 20971520)
         self.assertEqual(released["last_live_bytes"], 10485760)
@@ -148,8 +151,8 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(released["frees"], 1)
         self.assertEqual(released["trend"], "declined")
         self.assertIn("TACT Task Thread", released["thread_names"])
-        self.assertEqual(sites["guest+0x9999999"]["trend"], "growing")
-        self.assertEqual(sites["guest+0x7777777"]["trend"], "transient")
+        self.assertEqual(sites["guest+0x3000"]["trend"], "growing")
+        self.assertEqual(sites["guest+0x4000"]["trend"], "transient")
 
     def test_growth_uses_wall_clock(self) -> None:
         summary = logan.summarize(self.records)
@@ -199,9 +202,17 @@ class SummaryTests(unittest.TestCase):
 
     def test_coverage_ratio_and_sanity(self) -> None:
         coverage = logan.summarize(self.records)["coverage"]
-        self.assertEqual(coverage["samples"], 2)
+        self.assertEqual(coverage["samples"], 3)
         self.assertAlmostEqual(coverage["tracked_to_malloc_large"], 209715200 / 201326592, places=6)
-        self.assertFalse(coverage["sanity_ok"])
+        self.assertAlmostEqual(coverage["tracked_to_zone_in_use"], 209715200 / 268435456, places=6)
+        # zoneInUse is the allocator total; mallocLarge is one VM tag's
+        # dirty+swapped pages and is not a ceiling for logical live bytes.
+        self.assertTrue(coverage["sanity_ok"])
+        self.assertFalse(coverage["sanity_ok_vs_malloc_large"])
+        self.assertEqual(coverage["verdict"], "ok")
+        self.assertEqual(coverage["references"]["malloc_large"]["age_s"], 1.0)
+        self.assertEqual(coverage["references"]["malloc_large"]["sample_age_s"], 2.0)
+        self.assertEqual(coverage["references"]["zone_in_use"]["sample_age_s"], 2.0)
         self.assertEqual(coverage["max_dropped"], 2)
         self.assertEqual(coverage["max_phantom"], 1)
 

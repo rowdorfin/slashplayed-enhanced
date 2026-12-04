@@ -776,11 +776,31 @@ def summarize_staging(records: Sequence[LogRecord]) -> Dict[str, object]:
     }
 
 
+def _last_change(series: Sequence[Dict[str, object]], key: str) -> Optional[Dict[str, object]]:
+    """Age of the last printed value: a lower bound on how stale the sample is."""
+    if not series:
+        return None
+    last = series[-1]
+    value, moment = last.get(key), last.get("ts_value")
+    if value is None or moment is None:
+        return None
+    first_same = len(series) - 1
+    while first_same > 0 and series[first_same - 1].get(key) == value:
+        first_same -= 1
+    changed = series[first_same]
+    changed_at = changed.get("ts_value")
+    return {
+        "last_change_ts": changed.get("ts"),
+        "age_s": round(moment - changed_at, 3) if changed_at is not None else None,
+    }
+
+
 def summarize_coverage(records: Sequence[LogRecord]) -> Dict[str, object]:
     rows = [record for record in records if record.tag == "SP_ALLOC_COVER"]
     series = [
         {
             "ts": row.ts_text,
+            "ts_value": row.ts,
             "tracked": _int(row.kv, "tracked"),
             "tracked_heap": _int(row.kv, "trackedHeap"),
             "tracked_vm": _int(row.kv, "trackedVM"),
@@ -803,15 +823,46 @@ def summarize_coverage(records: Sequence[LogRecord]) -> Dict[str, object]:
         tracked_heap / zone_in_use
         if tracked_heap is not None and zone_in_use not in (None, 0) else None
     )
+    # The tracker counts logical live bytes (requested). `mallocLarge` is one
+    # VM tag's dirty+swapped pages, sampled only at SP_VM_TAGS, so it is a
+    # lower-frequency physical counter, not a ceiling for the tracker.
+    # `zoneInUse` is the allocator's own total and is the only fair ceiling here.
+    sanity_zone = (
+        tracked_heap <= zone_in_use
+        if tracked_heap is not None and zone_in_use is not None else None
+    )
+    sanity_large = (
+        tracked_heap <= malloc_large
+        if tracked_heap is not None and malloc_large is not None else None
+    )
+    if sanity_zone is None:
+        verdict = "unavailable"
+    elif sanity_zone:
+        verdict = "ok"
+    else:
+        verdict = "tracked_above_zone"
+    cover_ts = last["ts_value"] if last else None
+    references = {
+        "malloc_large": _last_change(series, "malloc_large"),
+        "zone_in_use": _last_change(series, "zone_in_use"),
+    }
+    for name, tag in (("malloc_large", "SP_VM_TAGS"), ("zone_in_use", "SP_MALLOC_ZONES")):
+        if references[name] is None:
+            references[name] = {}
+        times = [record.ts for record in records if record.tag == tag and record.ts is not None]
+        references[name]["sample_age_s"] = (
+            round(cover_ts - max(times), 3)
+            if times and cover_ts is not None and max(times) <= cover_ts else None
+        )
     return {
         "samples": len(rows),
         "last": last,
         "tracked_to_malloc_large": ratio_large,
         "tracked_to_zone_in_use": ratio_zone,
-        "sanity_ok": (
-            tracked_heap <= malloc_large
-            if tracked_heap is not None and malloc_large is not None else None
-        ),
+        "sanity_ok": sanity_zone,
+        "sanity_ok_vs_malloc_large": sanity_large,
+        "verdict": verdict,
+        "references": references,
         "max_dropped": max((row["dropped"] or 0 for row in series), default=None),
         "max_phantom": max((row["phantom"] or 0 for row in series), default=None),
         "series": series,
@@ -830,7 +881,7 @@ def compare_sessions(summaries: Sequence[Dict[str, object]]) -> Dict[str, object
         ("fps_mean", "fps mean", lambda s: s["stats"]["fps_mean"]),
         ("p95_ms_max", "p95 max", lambda s: s["stats"]["p95_ms_max"]),
         ("warnings_lifecycle", "memory warnings", lambda s: s["warnings"]["lifecycle_count"]),
-        ("coverage_ratio", "tracked/mallocLarge", lambda s: s["coverage"]["tracked_to_malloc_large"]),
+        ("coverage_ratio", "tracked/zoneInUse", lambda s: s["coverage"]["tracked_to_zone_in_use"]),
     ]
     sessions = []
     for summary in summaries:
@@ -1111,10 +1162,19 @@ def render_text(summary: Dict[str, object], max_points: int) -> str:
     )
     coverage = summary["coverage"]
     last_coverage = coverage["last"] or {}
+    large_ref = coverage["references"].get("malloc_large") or {}
+    zone_ref = coverage["references"].get("zone_in_use") or {}
+    large_age = large_ref.get("sample_age_s")
+    zone_age = zone_ref.get("sample_age_s")
+    if large_age is None:
+        large_age = large_ref.get("age_s")
+    if zone_age is None:
+        zone_age = zone_ref.get("age_s")
     lines.append(
         "coverage: samples={samples} tracked={tracked} MiB heap={heap} MiB "
-        "mallocLarge={large} MiB ratio={ratio} zoneInUse={zone} MiB ratio={zone_ratio} "
-        "dropped={dropped} phantom={phantom} sanity={sanity}".format(
+        "zoneInUse={zone} MiB ratio(zone)={zone_ratio} sanity(zone)={sanity} | "
+        "legacy mallocLarge={large} MiB ratio={ratio} sanity(legacy)={legacy} "
+        "age(mallocLarge)={large_age}s age(zone)={zone_age}s dropped={dropped} phantom={phantom}".format(
             samples=coverage["samples"],
             tracked=_fmt_mib(last_coverage.get("tracked")),
             heap=_fmt_mib(last_coverage.get("tracked_heap")),
@@ -1127,6 +1187,9 @@ def render_text(summary: Dict[str, object], max_points: int) -> str:
             dropped=last_coverage.get("dropped"),
             phantom=last_coverage.get("phantom"),
             sanity=coverage["sanity_ok"],
+            legacy=coverage["sanity_ok_vs_malloc_large"],
+            large_age=large_age,
+            zone_age=zone_age,
         )
     )
     stats = summary["stats"]
