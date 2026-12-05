@@ -137,7 +137,9 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.build != 'false' }}
     runs-on: xcode-27
-    timeout-minutes: 10
+    # Each step creates, boots, and installs into its own disposable simulator, which took 14m16s
+    # together on 2026-11-27 (run 46025516936) and cut the second one off at 10 minutes (47460151223).
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
