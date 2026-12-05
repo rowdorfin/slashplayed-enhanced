@@ -20,6 +20,7 @@
 #import "spbclayout.h"
 #import "spbcastc.h"
 #import "spbcstaging.h"
+#import "spbceligibility.h"
 #import "spmetalmeter.h"
 #import "spmemorymeter.h"
 #import <os/lock.h>
@@ -105,6 +106,8 @@ static atomic_uint spBCScratchCaches;
 static atomic_ullong spBCScratchCacheHits;
 
 static SPBCStaging spBCStaging;
+// Diagnostic only: disabled unless SP_BC_ELIG=1; never changes a texture format.
+static SPBCEligibility spBCEligibility;
 static NSCondition *spBCStagingCondition(void) {
     static NSCondition *condition;
     static dispatch_once_t once;
@@ -166,7 +169,10 @@ static void spBCRecordRenderTarget(id<MTLTexture> texture, MTLTextureUsage usage
     objc_setAssociatedObject(texture, &spBCRenderTargetKey, info, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-@interface SPBCTextureInfo : NSObject
+@interface SPBCTextureInfo : NSObject {
+@public
+    SPBCEligibilityTexture eligibility;
+}
 @property (nonatomic) MTLPixelFormat requested;
 @property (nonatomic) SPBCKind kind;
 @property (nonatomic) BOOL root, compact;
@@ -545,6 +551,11 @@ static void spBCSummary(id<MTLDevice> device) {
                 textures.compactRGBABytes, (long long)textures.compactRGBABytes - (long long)textures.compactAllocatedBytes,
                 ms, mib ? ms / mib : 0.0, rejects.length ? rejects : @"0");
     }
+    if (spBCEligibility.enabled) {
+        char line[1024];
+        SPBCEligibilityLog(&spBCEligibility, line, sizeof line);
+        spBCLog(@"%s", line);
+    }
     spBCHistogramSummary(&spBCTextureHistogram, true);
     spBCHistogramSummary(&spBCRenderTargetHistogram, false);
 }
@@ -866,6 +877,10 @@ static void uploadBC(id<MTLTexture> texture, SEL selector, SPBCTextureInfo *info
         spBCDropLayout(selector);
         return;
     }
+    if (spBCEligibility.enabled)
+        SPBCEligibilityBlocks(&spBCEligibility, &info->eligibility, (const uint8_t *)source, layout.row,
+                              region.origin.x, region.origin.y, layout.size.width, layout.size.height,
+                              level, slice);
     SPBCOrigin cursor = {0};
     SPBCTile tile;
     if (!spBCNextUploadTile(info.kind, info.compact, layout.size, 1, &cursor, &tile)) {
@@ -1091,6 +1106,11 @@ static id converted(id<MTLTexture> texture, MTLPixelFormat requested, bool view)
         info.histogramBin = SPMemoryFind(&spBCTextureHistogram, SPMemoryKey(category));
         SPMemoryCreate(info.histogramBin, info.trackedBytes, info.histogramAllocatedBytes);
         spBCRecordRenderTarget(texture, usage);
+        if (spBCEligibility.enabled)
+            SPBCEligibilityBegin(&spBCEligibility, &info->eligibility, (unsigned long)requested,
+                                 (unsigned long)texture.textureType, texture.width, texture.height,
+                                 texture.depth, texture.mipmapLevelCount, texture.arrayLength,
+                                 texture.sampleCount);
     }
     @synchronized ([SPBCTextureInfo class]) {
         spBCTextureStats.allocated++;
@@ -2008,6 +2028,12 @@ static void spBCInstall(id<MTLDevice> device, Class cls) {
             spA16Profile() ? "a16-profile" : enabled ? "no-native-BC" : haveProperty ? "native-BC" : "capability-unavailable");
     hook(cls, @selector(newTextureWithDescriptor:), (IMP)newTexture);
     if (!enabled) return;
+    SPBCEligibilityInit(&spBCEligibility);
+    const char *elig = getenv("SP_BC_ELIG");
+    if (elig && strcmp(elig, "1") == 0) {
+        const char *sample = getenv("SP_BC_ELIG_SAMPLE");
+        SPBCEligibilityEnable(&spBCEligibility, sample ? (unsigned)atoi(sample) : 16);
+    }
     if (spBCCompactRequested(device))
         objc_setAssociatedObject(device, &spBCCompactDeviceKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     spBCInstallMemoryQueries(cls);
