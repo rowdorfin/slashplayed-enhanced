@@ -137,8 +137,10 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.build != 'false' }}
     runs-on: xcode-27
-    # Each step creates, boots, and installs into its own disposable simulator, which took 14m16s
-    # together on 2026-11-27 (run 46025516936) and cut the second one off at 10 minutes (47460151223).
+    # Both fixtures share one booted simulator. run 47462740649 lost the second fixture's device to a
+    # simulator shutdown 10m18s into the job; the image's ~10-minute runtime re-registration is the
+    # leading hypothesis (not confirmed here), so one boot stays off that mark. Together the fixtures
+    # took 14m16s on 2026-11-27 (46025516936), so 25 minutes still covers a slower hosted runner.
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -146,10 +148,18 @@ jobs:
           persist-credentials: false
       - name: Select Xcode
         run: sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+      - name: Boot one iPad simulator for both AppKit fixtures
+        run: |
+          set -euo pipefail
+          simulator=$(shims/appkit/test-simulator.sh start)
+          echo "SIMULATOR=$simulator" >> "$GITHUB_ENV"
       - name: Replay thumb-button and joystick input in an iPad simulator
         run: shims/appkit/test-thumb.sh
       - name: Verify resolutions and portrait rotation in an iPad simulator
         run: bash shims/appkit/test-display.sh
+      - name: Remove the fixture simulator
+        if: always()
+        run: shims/appkit/test-simulator.sh stop
 
   # The companion's build and its tests, as two jobs on two runners so the run takes about as long as
   # the slower of them rather than both in a row: test.sh builds into its own DerivedData (Debug, beside

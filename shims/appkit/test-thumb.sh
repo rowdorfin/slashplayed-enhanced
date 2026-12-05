@@ -24,33 +24,9 @@ with open(sys.argv[1], 'wb') as f:
 PY
 codesign -f -s - "$APP"
 if [[ ${1:-} == --build-only ]]; then echo "Built $APP"; exit 0; fi
-CREATED=0
-cleanup() {
-    if (( CREATED )); then
-        xcrun simctl shutdown "$SIMULATOR" >/dev/null 2>&1 || true
-        xcrun simctl delete "$SIMULATOR" >/dev/null 2>&1 || true
-    fi
-}
-trap cleanup EXIT
-if [[ -z ${SIMULATOR:-} ]]; then
-    PAIR=$(xcrun simctl list runtimes -j | python3 -c '
-import json,re,sys
-r=[r for r in json.load(sys.stdin)["runtimes"] if r.get("isAvailable") and re.search(r"\.iOS-\d+-\d+$",r["identifier"])]
-if not r: sys.exit("No available iOS simulator runtime. Install one in Xcode Settings > Components.")
-runtime=max(r,key=lambda r:tuple(map(int,r["version"].split("."))))
-ipads=[d for d in runtime.get("supportedDeviceTypes",[]) if d.get("productFamily")=="iPad"]
-if not ipads: sys.exit("The selected simulator runtime has no supported iPad device type.")
-print(runtime["identifier"],ipads[0]["identifier"])
-')
-    read -r RUNTIME DEVICE_TYPE <<< "$PAIR"
-    SIMULATOR=$(xcrun simctl create "Slashplayed thumb input tests" "$DEVICE_TYPE" "$RUNTIME")
-    CREATED=1
-fi
-if ! xcrun simctl list devices booted -j | python3 -c '
-import json,sys
-sys.exit(0 if any(d["udid"]==sys.argv[1] for ds in json.load(sys.stdin)["devices"].values() for d in ds) else 1)
-' "$SIMULATOR"; then xcrun simctl boot "$SIMULATOR"; fi
-xcrun simctl bootstatus "$SIMULATOR" -b
+source shims/appkit/test-simulator.sh
+trap sim_test_cleanup EXIT
+sim_test_prepare "Slashplayed thumb input tests"
 xcrun simctl install "$SIMULATOR" "$APP"
 DATA=$(xcrun simctl get_app_container "$SIMULATOR" "$BUNDLE" data)
 rm -f "$DATA/Documents/thumb-test-result.txt"

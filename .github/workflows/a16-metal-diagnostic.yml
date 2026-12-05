@@ -68,10 +68,20 @@ jobs:
 
       - uses: ./.github/actions/companion-deps
 
+      - name: Boot one iPad simulator for both AppKit fixtures
+        run: |
+          set -euo pipefail
+          simulator=$(shims/appkit/test-simulator.sh start)
+          echo "SIMULATOR=$simulator" >> "$GITHUB_ENV"
+
       - name: Test AppKit input and display in iPad simulators
         run: |
           shims/appkit/test-thumb.sh
           bash shims/appkit/test-display.sh
+
+      - name: Remove the AppKit fixture simulator
+        if: always()
+        run: shims/appkit/test-simulator.sh stop
 
       - name: Test bundled addons with Lua 5.1
         run: |
